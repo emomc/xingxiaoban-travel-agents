@@ -1,0 +1,21 @@
+{
+  "status": "selected",
+  "selectedDestination": "乌兰察布",
+  "selectionSource": "candidate",
+  "studyDirection": "生态与地域文化｜草原生态与游牧智慧",
+  "conditions": {
+    "departCity": "呼和浩特",
+    "travelDate": "周末",
+    "travelDateExact": null,
+    "tripDays": 2,
+    "travelTimeIncluded": true,
+    "groupSize": 20,
+    "studentStage": null,
+    "budget": "人均不超过500元",
+    "budgetLimit": 500,
+    "budgetBasis": "per_person",
+    "returnBy": "周日18点前必须返校",
+    "preference": null,
+    "hardConstraints": ["两天包含往返交通", "人均不超过500元", "周日18点前必须返校"]
+  }
+}

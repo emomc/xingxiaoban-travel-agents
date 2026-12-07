@@ -1,0 +1,12 @@
+'use strict';
+// Explicit read-only audit of the user's reported Dec 20 / eight-day / 15-person
+// case. Never print identities, task grants, chat history or provider tokens.
+const {DatabaseSync}=require('node:sqlite'),{createHash}=require('node:crypto');
+const db=new DatabaseSync('/var/lib/emc-agents/conversations.sqlite',{readOnly:true}),{Store}=require('./core.cjs');
+const predicate="json_extract(state,'$.requirements.departCity')='呼和浩特' AND json_extract(state,'$.requirements.destination')='西安' AND json_extract(state,'$.requirements.travelDateExact')='2026-12-20' AND json_extract(state,'$.requirements.tripDays')=8 AND json_extract(state,'$.requirements.groupSize')=15";
+const rows=db.prepare(`SELECT state,updated AS stamp FROM sessions WHERE ${predicate} UNION ALL SELECT state,archived AS stamp FROM trip_archives WHERE ${predicate} ORDER BY stamp DESC LIMIT 3`).all();db.close();
+const store=new Store(':memory:','read-only-snapshot-audit-synthetic-secret');
+const cases=rows.map(({state:raw})=>{
+ const state=JSON.parse(raw),before=createHash('sha256').update(JSON.stringify(state)).digest('hex'),quality=require('./itinerary-quality.cjs').report(state),view=require('./itinerary-display.cjs').projectItinerary(state),text=store.renderFinal(state),word=require('./native-export.cjs').prepareNativeExport(state,'word').inputs.content;
+ return {requirements:Object.fromEntries(['departCity','destination','travelDateExact','tripDays','travelTimeIncluded','groupSize'].map(k=>[k,state.requirements[k]])),selectedSiteCount:quality.selection.expected.length,unallocatedNames:quality.selection.missing,routineExceptions:quality.days.flatMap(d=>d.events.filter(e=>e.routineException).map(e=>({day:d.day,name:e.name,start:e.start,end:e.end}))),transportReference:view.fees.filter(f=>/交通/.test(f.category)).map(f=>({amount:f.amount,unit:f.unit,referenceOnly:f.referenceOnly})),knownPerPerson:view.totals.perPerson,knownGroup:view.totals.group,lodging:quality.lodging?{checkIn:quality.lodging.checkIn,checkOut:quality.lodging.checkOut,nights:quality.lodging.nights,confirmed:quality.lodging.confirmed}:null,transfersPending:quality.transfers.length,hotelCandidateCount:view.lodgingCards.length,hasMissingSiteWarning:/未排入时间轴/.test(text),nativeWordHasPresaleExplanation:/15天/.test(word),nativeWordHasLearningTasks:/研学问题与成果/.test(word),stateUnchanged:before===createHash('sha256').update(JSON.stringify(state)).digest('hex')};
+});store.db.close();console.log(JSON.stringify({readOnly:true,matched:cases.length,cases}));

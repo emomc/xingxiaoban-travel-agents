@@ -1,0 +1,68 @@
+EMC 旅行查询接口对接说明
+核对日期：2026-11-20（北京时间）
+核对方式：公开health及OpenAPI在线读取，当前服务版本0.18.22；未使用密钥执行真实资源查询。
+
+1. 接口
+Base URL：https://www.emomc.cn
+推荐：POST https://www.emomc.cn/api/agents/travel
+也支持：GET同一路径，字段放URL查询参数。
+Content-Type: application/json
+Authorization: Bearer <服务管理员提供的授权Token>
+密钥仅配置在接入方后端或平台服务端凭据配置中；本说明与OpenAPI均不含密钥。
+现有代码也接受x-bridge-key，但这是内部桥接凭据，不作为此次分发内容。
+
+2. 参数
+query：必填字符串，1至200字；用自然语言写明出发地、目的地、具体去返程日期、交通偏好和需要返回的信息。
+city：可选字符串，最多40字，默认空字符串。
+taskContext：可选字符串，最多1500字，仅供现有平台任务包绑定授权使用；独立查询不要填写或自行构造。
+示例JSON：
+{
+  "query": "查询2026年12月4日北京到天津的高铁，返回班次、具体车站、发到时刻、席别、单人参考票价及原始链接。只查询，不购票。",
+  "city": "天津"
+}
+query中的日期和要求只是查询条件，不证明供应方实际返回了对应日期的班次或票价。
+
+3. 返回处理
+响应为JSON。代码保留的资料字段有summary、markdown、links，链接为字符串数组。
+状态字段包括ok、status、code、message，以及businessStatus、usableEvidence、priceEvidenceStatus。
+溯源字段包括provider、queriedAt、cached、cacheAgeMs、providerAsOf；字段可能为空。
+HTTP 200或ok=true不能单独证明有可用业务结果。
+businessStatus为unsupported、empty、information_only、error，或usableEvidence=false时，不生成可售票务候选。
+returned只说明有业务正文，不证明价格、余票或预约已核实。价格、日期、方向、计费单位必须在同条正文核对。
+响应主体目前以markdown/summary资料为主，没有承诺统一tickets[]结构；要结构化车次需另加提取与校验层。
+queriedAt是本次查询时间，不能当成票价有效时间；可能返回缓存资料。
+部分业务失败也会以HTTP 200 JSON返回，必须同时判断业务状态。
+
+4. 错误与超时
+无授权：HTTP 401，code=UNAUTHORIZED。
+本地代码含QUERY_INVALID、CITY_INVALID、ORIGIN_DENIED等错误码，调用方应记录HTTP状态及code/message，避免原样记录鉴权头。
+上游请求最长约45秒，建议客户端总超时60秒。
+暂未在公开规范声明固定配额或限流额度，批量调用及自动重试策略需和管理员确认。
+浏览器跨域Origin受白名单限制，建议由接入方后端调用，不把令牌写入浏览器代码。
+
+5. 权限与能力范围
+服务为旅行资源查询，可按需求查询交通、景点、住宿餐饮；具体业务支持及数据完整度以实际回包为准。
+不执行预订、购票、支付或出票，不承诺已直连12306/航空公司官方库存。
+当前代码使用服务级凭据，同时保护其他编排接口；本次没有创建或分发第三方专用只读凭据。接外部独立第三方前，应先做调用方隔离和权限控制，不能将现有广域凭据直接当成只读专用Key。
+
+6. 对外资料
+公开OpenAPI：https://www.emomc.cn/api/agents/openapi.json
+健康检查：https://www.emomc.cn/api/agents/health
+同目录EMC旅行查询.openapi.json仅保留travel路径，方便导入Apifox、Postman或支持OpenAPI的智能体平台；删减描述文件不等于服务端权限已隔离。
+
+7. Python后端调用示例（requests，示例未执行）
+import os
+import requests
+
+response = requests.post(
+    "https://www.emomc.cn/api/agents/travel",
+    headers={"Authorization": "Bearer " + os.environ["EMC_TRAVEL_TOKEN"]},
+    json={"query": "查询2026年12月4日北京到天津高铁班次、单人参考票价及原始链接，只查询不购票。", "city": "天津"},
+    timeout=(10, 60),
+)
+response.raise_for_status()
+data = response.json()
+if data.get("usableEvidence") is not True or data.get("businessStatus") != "returned":
+    raise RuntimeError(data.get("message") or data.get("businessReason") or "未返回可用业务资料")
+print(data.get("markdown") or data.get("summary") or "")
+print(data.get("links", []))

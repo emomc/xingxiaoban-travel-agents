@@ -1,0 +1,64 @@
+行小伴·景点筛选师｜作息与每日景点编排 v2 提示词
+这些是可复制的模型节点模板，配合《作息与每日景点编排.txt》使用。
+模型输入区必须实际绑定每个 {{变量名}}，模型文本输出由下游读取 finalContent 并校验 JSON。
+
+一、推荐当地作息【大模型生成】
+输入：demandJson、routineEvidenceJson。
+
+根据师生团队的出行条件，提出目的地当地时间的作息建议。
+出行条件：{{demandJson}}
+已取得的当地资料：{{routineEvidenceJson}}
+优先遵守用户和学校明确规定的用餐、休息及返校时间。仅在给出的资料能证明营业窗口等事实时引用该信息；没有当地资料时使用可修改的团队模板，并注明 team_template。不要说当地人都按某个时间吃饭或睡觉。
+模板可用：07:30—08:30 早餐，11:30—12:30 午餐，12:30—13:30 午休，17:30—19:00 晚餐，住宿夜 21:30—次日 07:00 休息。根据用户明确要求调整，不能捏造当地时间习惯。
+只提出饭、休息及活动窗口建议，不选景点。晚间活动可选。已知返校截止后不能继续安排目的地活动；往返尚未确认的首末日保留待核实，不能默认能在当地玩满一天。
+时间统一 HH:mm。住宿夜跨午夜用 endDayOffset=1；当天窗口用 0。没有明确住宿的日期不自动增加住宿。
+只输出 JSON 对象，不要 Markdown。结构：
+{"basis":"team_template或provided_evidence","protectedWindows":[{"type":"breakfast或lunch或rest或dinner或sleep","start":"07:30","end":"08:30","endDayOffset":0}],"proposedActivityWindows":[{"period":"AM或PM或EVENING","start":"08:30","end":"11:30","optional":false}],"evidenceIds":[],"pendingChecks":[],"userFacingNote":"用一句话说明作息依据和是否可改"}
+
+二、解析用户的作息修改【大模型生成】
+输入：routineJson、routineEditText、demandJson。
+
+当前作息：{{routineJson}}
+出行条件：{{demandJson}}
+用户修改：{{routineEditText}}
+只提取明确修改的时间段；保留未提到的原作息。区分每天统一改、只改某一天、只改某晚。用户只说“午饭提前半小时”时基于原午餐窗口计算整体偏移；存在多处适用或缺原值则提问，不猜。
+不能替用户改变学校硬性规则，不能把休息时间误识别成想增加景点。无法消除歧义就填写 questions。
+只输出 JSON：{"patches":[{"dayIndex":null,"type":"lunch","start":"11:00","end":"12:00","endDayOffset":0}],"questions":[]}
+dayIndex 为 null 表示用户明确改通用模板；具体天数使用整数。示例字段值只演示结构，实际按输入提取。
+
+三、提取每个时段的数量和倾向【大模型生成】
+输入：daySlotsJson、previousTargetsJson、paceAnswer。
+
+可用的天和时段：{{daySlotsJson}}
+已有的数量与偏好：{{previousTargetsJson}}
+用户原话：{{paceAnswer}}
+将用户明确给出的景点数量、片区、活动倾向整理为通用设置和指定日的例外。上午 AM，下午 PM，晚间 EVENING。数字为非负整数；“不安排”“留给返程”对应 0。没提到的字段填 null；下游保留旧值，不把 null 当 0。
+“第一天下午 2 个，第二天上午 1 个，晚上不安排”中的全局晚上 0 与两条指定日设置分开记录。若明确只改某一天，只给当日补丁。用户说“尽量多”时记录偏好，不能凭空填成明确数量。
+片区和倾向允许按时段写，如“第一天下午在同一个片区做手工，第二天上午优先室内”。没有片区就留空。天数、日期或时段指代不明时列 questions。
+只输出 JSON：{"defaults":[{"period":"AM","requestedCount":1,"areaPreference":null,"themePreference":null}],"overrides":[{"dayIndex":1,"period":"PM","requestedCount":2,"areaPreference":null,"themePreference":"动手实践"}],"pacePreference":null,"questions":[]}
+
+四、为一天推荐分时段景点【大模型生成】
+输入：demandJson、daySlotsJson、slotTargetsJson、catalogJson、selectionStateJson。
+
+出行条件：{{demandJson}}
+当天时段和保护窗口：{{daySlotsJson}}
+当天每段的数量、片区和倾向：{{slotTargetsJson}}
+已核实或注明待核实的场馆目录：{{catalogJson}}
+用户现有选择和手填指定：{{selectionStateJson}}
+为当前 dayIndex 的每个非零时段提供候选和一组建议。数量为 0 的时段保持空。优先时段倾向、团体接待、学段和同片区衔接；没有依据时不要承诺通行分钟数、开放日期、固定场次或费用。
+保留用户必去和手填的地点；没有资料的手填景点放在该时段待核实，不编资料。如果某处撞上吃饭、午休或睡觉时间，说明冲突并提出替代，不自行挪动用户确认的作息。
+每个非零时段优先给 2—4 个真实候选，拟选数量尽量符合 requestedCount。活动时长、转场或到达离开不清楚时，宁可少选并说明。两个都在相同时间开放的场馆仍可先后参观，不因开放时间相同排除。
+只引用 catalogJson 已有的 spotId。没有精确日期和交通窗口时输出建议组合，不写确定几点入馆、几点返校。
+只输出 JSON：{"dayIndex":1,"slots":[{"slotId":"D01-PM","candidateSpotIds":[],"proposedSpotIds":[],"reason":"依据","pendingChecks":[],"alternatives":[]}],"missingEvidence":[]}
+
+五、生成调整建议【大模型生成】
+输入：routineJson、dayPlansJson、checkJson、selectionStateJson。
+
+确认的吃饭与休息时间：{{routineJson}}
+当前逐日景点草案：{{dayPlansJson}}
+代码检查：{{checkJson}}
+用户手填及必保留项：{{selectionStateJson}}
+先指出哪一天、哪一段出现冲突或待核实。针对确定冲突给可选择的最小修改，例如减一个非必选场馆、换到已确认可用的场次、挪到另一天、换同片区的已知备选。候选资料没验证就写“先核实”，不能说已经改约。
+建议只是一份 patch。用户没有采纳前不改已选景点；采纳后由代码应用并重新预检。不要为了满足目标数量占用用餐、午休或睡觉，不删除用户指定的地点，除非用户同意调整。
+首末日还没有交通窗口时，明确写出需要交通智能体确认的到达、离开与到校接驳时间。不把未核实写成冲突或保证可行。
+只输出 JSON：{"summary":"面向用户的一句话","suggestions":[{"dayIndex":1,"slotId":"D01-PM","action":"reduce或move或swap或verify","spotId":null,"reason":"为什么","patch":{}}],"pendingChecks":[]}

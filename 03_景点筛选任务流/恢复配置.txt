@@ -1,0 +1,103 @@
+行小伴·景点筛选师｜「研学作息与每日景点编排」草稿恢复配置
+
+先在「我的任务流库」打开同名草稿，核对画布上已有节点，只补缺失的配置。每个节点填完点「确认」，等顶部出现自动保存时间。以下配置恢复到「展示分时段目标」，景点检索、多选和逐日复检接在其后。
+
+正向连线：
+开始 → 整理筛选需求 → 需求是否齐全 → 推荐当地作息 → 校验作息 → 展示作息 → 作息是否通过 → 确认作息 → 是否使用作息 → 生成活动时段 → 活动时段是否可问 → 询问每段景点数量 → 解析分时段数量与偏好 → 校验分时段目标 → 分时段目标分流 → 展示分时段目标。
+
+01 开始
+触发问题：帮我安排每天的研学景点。
+相似问题（每条单独添加）：
+帮我先定吃饭和休息时间，再挑景点。
+目的地已确定，帮我按天推荐研学景点。
+想安排师生研学活动，帮我选每天上午和下午去哪里。
+
+初始化参数：selectionJson，String，描述「上一环节已确认的目的地和出行条件 JSON」。变量名不带 @。单独试运行时可为空。
+词槽（均选「非必要条件」，追问话术留空，由后续节点统一判断）：
+@selectedDestination｜已选目的地城市，不把出发地当作目的地。
+@departCity｜出发城市。
+@studyDirection｜研学方向或学生想达成的目标，允许自由描述。
+@tripDays｜明确给出的计划天数，例如两天写 2。
+@travelDate｜出行日期原话，例如「周末」。
+@travelTimeIncluded｜天数是否包含往返交通，明确时填「包含」或「不包含」。
+@groupSize｜明确给出的团队总人数。
+@studentStage｜学生年级或学段。
+@budget｜出行预算原话，保留人均或总额口径。
+@returnBy｜返校截止要求原话。
+@preference｜其他偏好或学校明确要求，如必须午休、优先动手。
+大模型词槽提取：开启；温度 0.1。人设：你是师生研学出行条件提取助手。只提取用户明确提供的信息，不猜测，不安排景点。
+提示词开头：请区分出发地与用户已选的目的地。保留用户写的日期、返校要求、预算和研学目标。只有用户明确说明天数是否含往返时，才提取「包含」或「不包含」。没有明确值的词槽留空。
+
+02 代码「整理筛选需求」
+复制《整理筛选需求.py》全文。输入 selectionJson → 开始.selectionJson；上面 11 个词槽逐一添加，输入变量名去掉 @，变量值引用开始节点的相应 @ 词槽。
+输出（均为 String）：demandJson、requirementStatus、questionText。
+
+03 条件选择器「需求是否齐全」
+整理筛选需求.requirementStatus 等于 ready → 推荐当地作息。否则先接问答「补充出行条件」，提问内容 {{questionText}}。
+补充提取模型输入 previousDemandJson（原 demandJson）、supplementAnswer（问答回复）。提示词：仅从 {{supplementAnswer}} 提取 {{previousDemandJson}} 的 missingFields 中仍缺的目的地、天数和研学方向；不确定填 null，不改已有条件。只输出 {"selectedDestination":null,"tripDays":null,"studyDirection":null} 这样的 JSON，按实际值填写。
+再放一个代码「合并补充需求」，使用同一份《整理筛选需求.py》，selectionJson 绑定原 demandJson，supplementRaw 绑定补充提取模型文本；声明同样三个 String 输出。requirementStatus 为 ready 才进入推荐作息，其余输出 questionText。若能用互斥分支变量聚合，统一取实际执行分支的 demandJson；否则各分支复制后续入口，避免引用未执行的节点。
+
+04 大模型生成「推荐当地作息」
+输入 demandJson → 整理筛选需求.demandJson。文本输出、上下文 0 轮、关闭输出到界面。沿用可用的原模型，温度 0.2、Top P 0.7、重复语句惩罚 1.1。
+人设：你是「行小伴·作息建议助手」。根据师生团队的出行条件，建议用餐、午休和住宿休息时间。优先遵守学校和用户明确提出的要求。没有当地资料时，使用可修改的团队模板。
+提示词：
+出行条件：{{demandJson}}
+为师生团体给出目的地当地时间的作息建议。优先遵守明确的学校要求和用户约束。本节点无当地资料，只使用 team_template，evidenceIds 填 []，说明时间可调整。
+默认保护窗口：早餐 07:30–08:30、午餐 11:30–12:30、午休 12:30–13:30、晚餐 17:30–19:00，均为当天（endDayOffset=0）。只有明确有住宿才加 21:30–次日 07:00 的 sleep（endDayOffset=1）；住宿不明确写入待确认事项。
+默认活动窗口：上午 AM 08:30–11:30、下午 PM 13:30–17:30、晚间 EVENING 19:00–20:30（可选）。不得占用保护窗口。首日到达和末日离开时间未知时保留待确认，不承诺能够玩满全天。只建议作息，不安排景点、景点数或实际日期。
+只输出合法 JSON，不加 Markdown。示例仅说明字段，不代表只输出一项：
+{"basis":"team_template","protectedWindows":[{"type":"breakfast","start":"07:30","end":"08:30","endDayOffset":0}],"proposedActivityWindows":[{"period":"AM","start":"08:30","end":"11:30","optional":false}],"evidenceIds":[],"pendingChecks":[],"userFacingNote":"这是师生团队作息建议，可以调整。"}
+
+05 代码「校验作息」
+复制《校验作息.py》全文。routineRaw → 推荐当地作息.finalContent（界面只提供 output 时引用实际的文本输出）；demandJson → 整理筛选需求.demandJson。
+输出（String）：routineJson、routineText、routineStatus。
+
+06 输出「展示作息」
+输入 routineText → 校验作息.routineText；输出内容 {{routineText}}。关闭流式输出，不选资源。
+
+07 条件选择器「作息是否通过」
+校验作息.routineStatus 等于 ready → 确认作息。否则已展示校验提示，本轮结束。
+
+08 静态选项「确认作息」
+选项分别添加「使用这份作息」「我想修改」。关闭多选与提交按钮。提问「这份吃饭和休息时间可以吗？」输出 USER_INTERRUPTER_INPUT，String。
+
+09 条件选择器「是否使用作息」
+确认作息.USER_INTERRUPTER_INPUT 等于 使用这份作息 → 生成活动时段。修改分支：问答收集修改 → 大模型按《按天编排_节点提示词.txt》第二段生成 patches → 再放一份《校验作息.py》。
+修改分支的代码输入 routineRaw → 原校验作息.routineJson，routinePatchRaw → 修改提取模型文本，demandJson → 当前有效需求。输出同为 routineJson、routineText、routineStatus。先展示 routineText，ready 时再次确认，确认后把该版本 routineJson 传给「生成活动时段」。若修改无效，只展示原因并重新询问或保留草案，不把旧作息当作修改成功。单日修改保留其他日期。
+
+10 代码「生成活动时段」
+复制《生成活动时段.py》全文。routineJson → 校验作息.routineJson；demandJson → 整理筛选需求.demandJson。
+输出（String）：daySlotsJson、confirmedRoutineJson、slotQuestionText、slotsStatus。
+
+11 条件选择器「活动时段是否可问」
+生成活动时段.slotsStatus 等于 ready → 询问每段景点数量。否则 → 输出节点绑定 slotQuestionText，输出 {{slotQuestionText}}。
+
+12 问答「询问每段景点数量」
+输入 slotQuestionText → 生成活动时段.slotQuestionText。提问内容 {{slotQuestionText}}，超时 10 分钟；超时回复「这次还没收到各时段想去的景点数量。想继续安排时，请重新发起景点筛选。」超时结束任务流。输出 USER_INTERRUPTER_INPUT，String。
+
+13 大模型生成「解析分时段数量与偏好」
+输入 daySlotsJson → 生成活动时段.daySlotsJson；paceAnswer → 询问每段景点数量.USER_INTERRUPTER_INPUT。文本输出、上下文 0 轮、关闭输出到界面。温度 0.1、Top P 0.7、重复语句惩罚 1.1。
+人设：你是「行小伴·时段需求提取助手」。只整理用户想去几个景点、偏好哪个片区和什么活动。不推荐景点，不替用户决定数量。
+提示词：
+可填的天和时段：{{daySlotsJson}}
+用户原话：{{paceAnswer}}
+提取用户明确提供的景点数量、片区和活动偏好。上午 AM，下午 PM，晚间 EVENING。每天通用的设置写入 defaults，指定某一天的设置写入 overrides，使用输入已知的 dayIndex。通用设置只应用到 askCount 为 true 的时段；明确指定某个关闭时段要安排景点时，保留这条指定并在 questions 提醒确认。往返未核实的数量只代表用户意向。
+数量用非负整数。明确不安排或留给交通是 0；没说是 null。仅说一天一共几个或「轻松一点」时不要自行分到各时段，保留偏好并问清楚。日期指代不明也先追问。questions 最多两条。只输出合法 JSON，不加 Markdown。
+{"defaults":[{"period":"AM","requestedCount":1,"areaPreference":null,"themePreference":null}],"overrides":[{"dayIndex":1,"period":"AM","requestedCount":0,"areaPreference":null,"themePreference":null}],"pacePreference":null,"questions":[]}
+
+14 代码「校验分时段目标」
+复制《校验分时段目标.py》全文。daySlotsJson → 生成活动时段.daySlotsJson；targetsRaw → 解析分时段数量与偏好.finalContent（或界面实际文本输出）。
+输出（String）：slotTargetsJson、targetsText、targetsStatus。
+
+15 条件选择器「分时段目标分流」
+引用「校验分时段目标」的 targetsStatus，比较值为 ready 时进入「展示分时段目标」。否则显示 targetsText。待接补问循环时，另分 need_input → 问答 → 解析明确补充 → 带 previousTargetsJson 重新校验。不要用 targetsText 判断状态，也不要用普通反向连线模拟循环。
+
+16 输出「展示分时段目标」
+输入 targetsText → 校验分时段目标.targetsText；输出内容 {{targetsText}}，关闭流式输出，不选资源。
+
+试运行：
+「我们有20名初中师生，已经选定大连，周末从呼和浩特出发，两天含往返，人均不超过500元，周日18点前必须返校，想锻炼动手能力。帮我安排每天的研学景点。」
+选「使用这份作息」。答「每天上午1个，下午2个，晚上不安排；第一天上午留给交通，第二天下午只选1个；下午优先动手。」
+预期：第1天上午留空、下午2个；第2天上午1个、下午1个、晚上留给返程。首末日交通时间仍待核实。这里确认的是想去几个景点，还没有搜索具体场馆。
+
+下一段：仅对已确认数量大于 0 的时段，用城市、研学方向和片区生成检索词，连接已经接好的知识库或检索工具，再整理来源、开放、团体预约和停留时间，接动态多选与手填。详细设计见《作息与每日景点编排.txt》。

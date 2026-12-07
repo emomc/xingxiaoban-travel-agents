@@ -1,0 +1,25 @@
+'use strict';
+const {test}=require('node:test'),assert=require('node:assert/strict');
+const {Store}=require('./core.cjs'),{reviewLegHardTiming}=require('./journey-orchestrator.cjs'),{legTarget}=require('./journey-transport.cjs');
+// Keep this exact synthetic input self-contained in an immutable code release.
+const formal=`新行程：20名师生计划2026年11月20日从呼和浩特出发，全程4天包含所有往返交通。研学方向注重实践，人均不超过2000元。
+第一站包头2天，2026年11月20日至2026年11月21日；第二站乌海2天，2026年11月22日至2026年11月23日。
+2026年11月22日从包头去乌海，2026年11月23日从乌海返程，最后回鄂尔多斯，2026年11月23日20点前到达鄂尔多斯。
+请直接生成讨论草案。只用用户已经选定的场馆，尚未选活动的日期留白待安排；交通、费用、预约没有资料就保留未知，不编班次或报价。
+`;
+function fixture(t){const store=new Store(':memory:','journey-arrival-scope-synthetic-0000000000000'),identity={tenantId:'353067',actorId:'arrival-scope',conversationId:'no-network'},scope=store.scope(identity);t.after(()=>store.db.close());let p;return {store,scope,get packet(){return p;},state:()=>store.snapshot(scope).state,input:()=>JSON.parse(store.db.prepare('SELECT input FROM tasks WHERE task_id=?').get(p.taskId).input),send(message){p=store.begin(identity,message,'formal-scope');return p;},record(data={}){p=store.record(scope,p.taskId,{role:p.roleId,status:'draft',data});return p;}};}
+function timingState(){const legs=[1,2,3].map((n)=>({id:'l'+n,order:n,from:['呼和浩特','包头','乌海'][n-1],to:['包头','乌海','鄂尔多斯'][n-1],fromNode:n===1?'origin':'s'+(n-1),toNode:n===3?'return':'s'+n,signature:'sig'+n,hardConditions:n===3?{leg_arrivalAt:'2026年11月23日20点前到达鄂尔多斯'}:{}}));return {journeyLegPlan:{legs},journeyExecution:{legs:Object.fromEntries(legs.map(l=>[l.id,{signature:l.signature,selected:{legId:l.id,signature:l.signature,providerDepartureDateExact:'2026-11-23',departureDateExact:'2026-11-23',arrivalDateExact:'2026-11-23',depart:'15:00',arrive:l.order===1?'21:00':'19:00',source:{receiptId:'source'+l.id}}}]))}};}
+
+test('末城抵达上界只约束末腿；早于上界不误拒，晚于上界不能拿首腿证明',()=>{
+ const s=timingState();assert.equal(reviewLegHardTiming(s).conflicts.length,0);s.journeyExecution.legs.l3.selected.arrive='21:00';assert.match(reviewLegHardTiming(s).conflicts.join(''),/第3段乌海→鄂尔多斯抵达/);assert.ok(reviewLegHardTiming(s).conflicts.every(x=>!x.includes('第1段')));
+});
+test('每腿出发后界是下界，未知供应方实际日期或错签名不借查询日期判断',()=>{
+ const s=timingState(),leg=s.journeyLegPlan.legs[2],o=s.journeyExecution.legs.l3.selected;delete leg.hardConditions.leg_arrivalAt;leg.hardConditions.leg_departureAt='2026年11月23日20点后出发';o.depart='21:00';assert.equal(reviewLegHardTiming(s).conflicts.length,0);o.depart='19:00';assert.match(reviewLegHardTiming(s).conflicts.join(''),/出发参考时刻不符合/);o.providerDepartureDateExact=null;assert.equal(reviewLegHardTiming(s).conflicts.length,0);assert.match(reviewLegHardTiming(s).pendingChecks.join(''),/实际出发日期时刻未知/);o.providerDepartureDateExact='2026-11-23';o.signature='stale';assert.equal(reviewLegHardTiming(s).conflicts.length,0);
+});
+test('正式复杂口语输入完整保留主条件，末城抵达原话只进末腿不改首站或返程日',t=>{
+ const f=fixture(t);f.send(formal);const s=f.state();assert.equal(f.packet.status,'task_ready',f.packet.replyText);assert.equal(f.packet.roleId,'01');assert.equal(s.requirements.departCity,'呼和浩特');assert.equal(s.requirements.travelDateExact,'2026-11-20');assert.equal(s.requirements.tripDays,4);assert.equal(s.requirements.groupSize,20);assert.equal(s.requirements.arrivalAt,undefined);assert.deepEqual(s.journeyLegPlan.legs.map(l=>l.dateExact),['2026-11-20','2026-11-22','2026-11-23']);assert.equal(s.journeyLegPlan.legs[2].hardConditions.leg_arrivalAt,'2026年11月23日20点前到达鄂尔多斯');assert.ok(s.journeyLegPlan.legs.slice(0,2).every(l=>!l.hardConditions.leg_arrivalAt));assert.ok(!s.pendingJourneyLegs.some(p=>p.code==='arrival_not_departure'));
+});
+test('正式全程真实Store回传只剔除超过末城抵达截止的末腿候选，保留早到方案',t=>{
+ const f=fixture(t);f.send(formal);for(let n=0;n<40&&!f.packet.done;n++){const p=f.packet,i=f.input(),jt=i.journeyTask;let data={};if(p.roleId==='03')data={candidates:[]};if(p.roleId==='04'){const leg=jt.leg,date=leg.dateExact,rows=[{train:'K'+(100+leg.order),from:leg.from,to:leg.to,depart:'15:00',arrive:leg.toNode==='return'?'19:00':'16:00',price:10,link:'https://example.invalid/ok-'+leg.order}];if(leg.toNode==='return')rows.push({...rows[0],train:'K999',arrive:'21:00',link:'https://example.invalid/late'});const markdown=rows.map(o=>`[${o.train} ${o.from}→${o.to} ${date} ${o.depart}出发 ${date} ${o.arrive}到达 单人${o.price}元](${o.link})`).join('\n');f.store.resourceReceipt(f.store.resourceContext(p.taskId),'synthetic sources',{ok:true,resourceTarget:legTarget(jt),markdown,links:rows.map(o=>o.link)});data={options:rows};}if(p.roleId==='05')data={days:i.routeRequest.expectedDays.map(d=>({day:d.day,date:d.date,events:[],note:'没有已选场馆，活动留白'}))};if(p.roleId==='06')data={items:[],missing:['合成报价未知']};f.record(data);}
+ const s=f.state(),last=s.journeyLegPlan.legs.at(-1),entry=s.journeyExecution.legs[last.id];assert.equal(f.packet.status,'draft',f.packet.replyText);assert.equal(entry.options.length,1);assert.equal(entry.options[0].arrive,'19:00');assert.ok(entry.artifact.result.data.missing.some(x=>/第3段.*抵达参考时刻不符合/.test(x)));assert.equal(s.requirements.arrivalAt,undefined);assert.ok(s.artifacts['07'].result.data.pendingChecks.some(x=>/第3段.*抵达/.test(x)));
+});

@@ -1,0 +1,5 @@
+'use strict';
+const {test}=require('node:test'),assert=require('node:assert/strict');const {Store}=require('./core.cjs');
+test('导出读取当前会话同一版本，只生成HTML/CSV且不创建共享链接或改行程',t=>{
+ const store=new Store(':memory:','export-controller-test-secret-000000000000000'),id={tenantId:'353067',actorId:'export-test',conversationId:'synthetic'};t.after(()=>store.db.close());const opened=store.open(id);store.patch(opened.scope,{departCity:'呼和浩特',destination:'包头',tripDays:2},0);const before=store.snapshot(opened.scope),html=store.exportDocument(store.authorize(id,opened.scopeToken),'html'),csv=store.exportDocument(opened.scope,'csv');assert.equal(html.publicSharing,false);assert.equal(csv.publicSharing,false);assert.match(html.mimeType,/text\/html/);assert.match(csv.mimeType,/text\/csv/);assert.match(html.content,/呼和浩特/);assert.match(csv.content,/包头/);assert.equal(html.revision,before.revision);assert.deepEqual(store.snapshot(opened.scope),before);assert.throws(()=>store.exportDocument(opened.scope,'docx'),e=>e.code==='EXPORT_FORMAT_INVALID');assert.throws(()=>store.authorize({...id,actorId:'other-user'},opened.scopeToken),e=>e.code==='SCOPE_MISMATCH');
+});

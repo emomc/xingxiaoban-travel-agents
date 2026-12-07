@@ -1,0 +1,36 @@
+行小伴·目的地比选师｜可选的上下游桥接
+
+用途：接收需求分析师的 requirementsJson；仍可独立对话。只在确认平台有实际可绑定的上游入参和下游任务流后，启用联动。保留现有《整理方向选项.py》《合并比选.py》《确认城市.py》。
+
+一、开始节点
+
+添加初始化参数 requirementsJson（String，可空）。从需求分析师取代码节点校验后的 requirementsJson，不取给用户看的 replyText。接入桥接入口时，把 @departCity 和 @tripDays 改为非必填，避免独立词槽追问在 JSON 被读取前拦截流程。其余 6 个原词槽保持原配置。
+
+只有目的地未定且基本出行条件齐全时，才由上游引导到本流程。旧版需求分析师可能因缺目的地把状态标记为 needs_clarification；不能只按 ready 路由。已明确目的地时，正常主链应跳过比选；用户明确要求重新比较，才进入此流程。桥接不把上游 destination 当成用户在本轮的选择。
+
+二、入口代码「承接出行需求」
+
+开始 → 承接出行需求 → 条件选择器「比选条件是否齐全」
+代码复制《承接出行需求.py》。
+输入：requirementsJson 引用开始的同名初始化参数；departCity、travelDate、tripDays、travelTimeIncluded、groupSize、budget、returnBy、preference 依次引用开始的对应带 @ 词槽。
+输出（全部 String）：departCity、travelDate、tripDays、travelTimeIncluded、groupSize、budget、returnBy、preference、requirementsContextJson、bridgeStatus、bridgeQuestion。
+规则：上游有有效值时按需求分析师结果；开始词槽补齐空项。保留往返另计（false），不把未明确的相对日期换算为具体日期。
+
+条件：承接出行需求.bridgeStatus 等于 ready → 原节点「生成研学方向」；否则 → 输出「补充比选条件」，绑定 bridgeQuestion。先做明确的补充提示；尚无可靠的同轮状态写入时，请用户补齐后重新发起，不添加普通反向连线。
+
+以下四处改为引用「承接出行需求」的同名 String：生成研学方向、研学价值优先、组织便利优先、合并候选并比选。只重绑八个出行字段；studyDirection 仍引用「合并研学方向」，两批模型文本仍引用各自输出。提示词中的 {{变量名}} 不需要改。
+
+三、出口代码「补全选城交接」（有明确下游时添加）
+
+确认城市 → 补全选城交接 → 条件选择器「是否可交接」
+代码复制《补全选城交接.py》。
+输入：selectionJson 引用「确认城市」同名输出；requirementsContextJson 引用「承接出行需求」同名输出。
+输出（全部 String）：handoffStatus、handoffSelectionJson、handoffNote。
+行为：只在用户点选或手填城市已确认，且本轮出行条件匹配时生成交接 JSON。保留 status=selected、selectedDestination、studyDirection 和 selectionSource；把已提供的精确日期、学段、往返布尔值、硬约束等补入 conditions。不编交通、预约和价格数据。
+条件：handoffStatus 等于 ready → 原输出「选城结果」（仍使用「确认城市」的 replyText）→ 可调用的「景点筛选师」任务流；把 handoffSelectionJson 作为其 selectionJson。not_selected 时只展示「确认城市」的原回复；其他交接异常显示 handoffNote，不调用下游。平台无可绑的跨任务流参数时，保留独立对话和原结果输出。
+
+四、最少试运行
+
+1. 独立入口：从呼和浩特出发，两天包含往返，20 名师生，人均不超过 500 元，周日 18 点返校。研学方向点「自己填写」，回复「黄河湿地与候鸟保护」。城市点「自己填写」，填一个候选以外的城市。预期有正常选城结果、原始条件未丢失，不出现「暂不选」。
+2. 上游入口：仅传 requirementsJson，开始词槽不填；用出发地和两天已知、目的地未定、travelTimeIncluded=false 的需求单。预期不重复追问出发地与天数；模型收到「不包含」，下游 JSON 为 false。若上游提供 studentStage 或合法 travelDateExact，检查原样交接。
+3. 只给目的地未定和预算，不给出发地或天数。预期在入口提示缺项，两个候选模型均不启动。确认上游桥接的参数传递和版本保存后，再决定是否发布。

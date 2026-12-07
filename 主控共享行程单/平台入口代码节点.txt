@@ -1,0 +1,1852 @@
+async def main(args: Args) -> Output:
+    # 伴小行共享行程单；自动生成，粘贴至超星代码节点。
+
+
+    # 此入口版只执行需求、选城和景点准备。
+
+
+    def _role_node_0():
+        import json
+        import re
+        from datetime import date
+
+
+        TEXT_FIELDS = (
+            "departCity", "destination", "travelDate", "travelDateExact",
+            "companions", "budget", "tripType", "transportMode", "returnBy",
+            "studyDirection", "studentStage",
+        )
+        CONDITION_FIELDS = (
+            "departCity", "travelDate", "travelDateExact", "tripDays",
+            "travelTimeIncluded", "companions", "groupSize", "studentStage",
+            "budget", "budgetLimit", "budgetBasis", "preference", "tripType",
+            "transportMode", "returnBy", "hardConstraints",
+        )
+        UNDECIDED = {
+            "未定", "还没定", "还未确定", "没有确定", "没想好", "待定", "目的地未定",
+            "目的地还没定", "目的地还没确定", "目的地没想好", "请帮我比较几个城市",
+        }
+
+
+        def get_param(args, name):
+            params = getattr(args, "params", args)
+            if isinstance(params, dict) and "params" in params:
+                params = params["params"]
+            return params.get(name) if isinstance(params, dict) else getattr(params, name, None)
+
+
+        def as_object(value):
+            for _ in range(3):
+                if isinstance(value, str):
+                    cleaned = value.strip()
+                    fenced = re.fullmatch(r"```(?:json)?\s*(.*?)\s*```", cleaned, re.I | re.S)
+                    value = json.loads(fenced.group(1) if fenced else cleaned)
+                if isinstance(value, dict):
+                    if set(value) == {"requirementsJson"}:
+                        value = value["requirementsJson"]
+                        continue
+                    keys = set(TEXT_FIELDS) | {
+                        "tripDays", "groupSize", "travelTimeIncluded", "destinationIntent",
+                        "budgetLimit", "budgetBasis", "preference", "hardConstraints",
+                    }
+                    return value if keys.intersection(value) else None
+                return None
+            return None
+
+
+        def clean_text(value):
+            if not isinstance(value, str):
+                return None
+            value = value.strip()
+            return value if value and value.lower() not in {"null", "none", "undefined"} else None
+
+
+        def positive_int(value, unit):
+            if type(value) is int:
+                return value if value > 0 else None
+            if isinstance(value, str):
+                match = re.fullmatch(r"([0-9]{1,7})\s*" + unit + r"?", value.strip())
+                if match and int(match.group(1)) > 0:
+                    return int(match.group(1))
+            return None
+
+
+        def inclusion(value):
+            if type(value) is bool:
+                return value
+            value = clean_text(value)
+            if value is None:
+                return None
+            value = value.lower().strip("。！？.!?")
+            if value in {
+                "false", "否", "不包含", "不含", "不包括", "不含往返", "不含往返交通",
+                "不含往返交通时间", "不包含往返", "不包含往返交通", "不包含往返交通时间",
+                "往返另计", "交通另算", "往返另算", "只算游玩",
+            }:
+                return False
+            if value in {
+                "true", "是", "包含", "含", "包括", "含往返", "含往返交通",
+                "含往返交通时间", "包含往返", "包含往返交通", "包含往返交通时间",
+                "往返算在内",
+            }:
+                return True
+            return None
+
+
+        def string_list(value):
+            if isinstance(value, str):
+                value = [value]
+            if not isinstance(value, list):
+                return []
+            return list(dict.fromkeys(v for item in value if (v := clean_text(item))))
+
+
+        def valid_exact(value):
+            if not value or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value):
+                return None
+            try:
+                date.fromisoformat(value)
+            except ValueError:
+                return None
+            return value
+
+
+        def positive_number(value):
+            if type(value) is int:
+                return value if value >= 0 else None
+            if type(value) is float:
+                return value if 0 <= value < float("inf") else None
+            if isinstance(value, str) and re.fullmatch(r"[0-9]{1,12}(?:\.[0-9]{1,2})?", value.strip()):
+                value = value.strip()
+                return float(value) if "." in value else int(value)
+            return None
+
+
+        def serialize(value):
+            return json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+
+
+        def failure():
+            return {
+                "status": "invalid_output",
+                "requirementsJson": "",
+                "replyText": "这次没能整理好出行条件，请再发一次你的出行需求。",
+                "nextStage": "",
+                "selectionJson": "",
+            }
+
+
+        async def main(args: Args) -> Output:
+            try:
+                raw = as_object(get_param(args, "rawRequirements"))
+            except (TypeError, ValueError, RecursionError):
+                return failure()
+            if raw is None:
+                return failure()
+
+            req = {name: clean_text(raw.get(name)) for name in TEXT_FIELDS}
+            req["travelDateExact"] = valid_exact(req["travelDateExact"])
+            req["tripDays"] = positive_int(raw.get("tripDays"), "天")
+            req["groupSize"] = positive_int(raw.get("groupSize"), "人")
+            req["travelTimeIncluded"] = inclusion(raw.get("travelTimeIncluded"))
+            if req["travelTimeIncluded"] is None:
+                req["travelTimeIncluded"] = inclusion(get_param(args, "travelTimeReply"))
+            req["budgetLimit"] = positive_number(raw.get("budgetLimit")) if req["budget"] else None
+            basis = raw.get("budgetBasis")
+            req["budgetBasis"] = basis if req["budget"] and basis in ("per_person", "group_total") else None
+            req["preference"] = string_list(raw.get("preference"))
+            req["hardConstraints"] = string_list(raw.get("hardConstraints"))
+            req["handoff"] = None
+
+            destination = (req["destination"] or "").strip("。！？.!?")
+            if raw.get("destinationIntent") == "undecided" or destination in UNDECIDED:
+                req["destination"] = None
+                req["destinationIntent"] = "undecided"
+            elif destination:
+                req["destination"] = destination
+                req["destinationIntent"] = "confirmed"
+            else:
+                req["destinationIntent"] = None
+
+            questions = []
+            if not req["departCity"]:
+                questions.append("你从哪里出发？")
+            if req["destinationIntent"] is None:
+                questions.append("想去哪个城市？如果还没定，也可以告诉我。")
+            if not (req["travelDate"] or req["travelDateExact"]):
+                questions.append("打算什么时候出发？")
+            if req["tripDays"] is None:
+                questions.append("这次计划几天？")
+            elif req["travelTimeIncluded"] is None:
+                questions.append(f"你说的 {req['tripDays']} 天包含往返交通时间吗？")
+            req["questions"] = questions[:2]
+            req["nextStage"] = ""
+            selection = ""
+
+            if questions:
+                req["status"] = "needs_clarification"
+                reply = "\n".join(req["questions"])
+            else:
+                req["status"] = "ready"
+                when = req["travelDate"] or req["travelDateExact"]
+                days = req["tripDays"]
+                from_city = req["departCity"]
+                travel_window = (
+                    f"全程 {days} 天，含往返交通"
+                    if req["travelTimeIncluded"]
+                    else f"游玩 {days} 天，往返交通另计"
+                )
+                if req["destinationIntent"] == "undecided":
+                    req["nextStage"] = "destination_comparison"
+                    reply = f"已整理：{when}从{from_city}出发，{travel_window}。目的地还没定，可以开始比较候选城市。"
+                else:
+                    req["nextStage"] = "attraction_selection"
+                    destination = req["destination"]
+                    reply = f"已整理：{when}从{from_city}出发去{destination}，{travel_window}。可以开始筛选当地的研学点。"
+                    selection = serialize({
+                        "status": "selected",
+                        "selectedDestination": destination,
+                        "studyDirection": req["studyDirection"],
+                        "selectionSource": "requirements",
+                        "conditions": {name: req[name] for name in CONDITION_FIELDS},
+                    })
+                if req["budget"]:
+                    reply += f"\n预算：{req['budget'].rstrip('。')}。"
+                if req["returnBy"]:
+                    reply += f"\n返校要求：{req['returnBy'].rstrip('。')}。"
+
+            return {
+                "status": req["status"],
+                "requirementsJson": serialize(req),
+                "replyText": reply,
+                "nextStage": req["nextStage"],
+                "selectionJson": selection,
+            }
+        return main
+
+
+    def _role_node_1():
+        import json
+        import re
+        from datetime import date
+        from unicodedata import normalize
+
+
+        FIELDS = (
+            "departCity", "travelDate", "tripDays", "travelTimeIncluded",
+            "groupSize", "budget", "returnBy", "preference",
+        )
+        EMPTY = {"", "null", "undefined", "none", "待定", "未提供", "未提及", "不确定"}
+        NUMBERS = dict(zip("零一二三四五六七八九", range(10)), 两=2, 〇=0)
+
+
+        def get_param(args, name):
+            params = getattr(args, "params", args)
+            if isinstance(params, dict):
+                params = params.get("params", params)
+
+            def read(key):
+                return params.get(key) if isinstance(params, dict) else getattr(params, key, None)
+
+            value = read(name)
+            return read("@" + name) if value is None or value == "" else value
+
+
+        def text(value):
+            if not isinstance(value, str):
+                return ""
+            value = " ".join(value.split())
+            return "" if value.casefold() in EMPTY else value
+
+
+        def parse_requirements(raw):
+            for _ in range(5):
+                if isinstance(raw, str):
+                    try:
+                        raw = json.loads(raw)
+                    except (TypeError, ValueError):
+                        return {}
+                elif isinstance(raw, dict):
+                    if "requirementsJson" not in raw:
+                        return raw if raw.get("status") != "invalid_output" else {}
+                    raw = raw["requirementsJson"]
+                else:
+                    return {}
+            return {}
+
+
+        def count(value, unit):
+            if type(value) is int:
+                return value if 0 < value <= 999999 else None
+            token = normalize("NFKC", text(value))
+            token = re.sub(r"\s+", "", token)
+            token = re.sub(unit + r"$", "", token)
+            if re.fullmatch(r"[0-9]{1,6}", token):
+                result = int(token)
+            elif token in NUMBERS:
+                result = NUMBERS[token]
+            elif re.fullmatch(r"[一二两三四五六七八九]?十[一二三四五六七八九]?", token):
+                tens, _, ones = token.partition("十")
+                result = NUMBERS.get(tens, 1) * 10 + NUMBERS.get(ones, 0)
+            else:
+                return None
+            return result or None
+
+
+        def included(value):
+            if type(value) is bool:
+                return value
+            token = re.sub(r"\s+", "", text(value).casefold()).rstrip("。！!，,")
+            if token in {"true", "包含", "含", "计入", "包括", "含往返", "包含往返", "包含往返交通", "往返计入"}:
+                return True
+            if token in {"false", "不包含", "不含", "不计入", "不包括", "不含往返", "不包含往返", "不包含往返交通", "往返另计", "只算游玩"}:
+                return False
+            return None
+
+
+        def list_text(value):
+            if isinstance(value, list):
+                return list(dict.fromkeys(part for item in value if (part := text(item))))
+            return [part] if (part := text(value)) else []
+
+
+        def exact_date(value):
+            value = normalize("NFKC", text(value))
+            match = re.fullmatch(r"(\d{4})(?:-|年)(\d{1,2})(?:-|月)(\d{1,2})(?:日|号)?", value)
+            if not match:
+                return ""
+            try:
+                return date(*(int(part) for part in match.groups())).isoformat()
+            except ValueError:
+                return ""
+
+
+        async def main(args: Args) -> Output:
+            upstream = parse_requirements(get_param(args, "requirementsJson"))
+
+            def choose(name, convert=text):
+                first = convert(upstream.get(name))
+                return first if first is not None and first != "" else convert(get_param(args, name))
+
+            upstream_date = text(upstream.get("travelDate"))
+            upstream_exact = exact_date(upstream.get("travelDateExact"))
+            travel_date = upstream_date or upstream_exact or text(get_param(args, "travelDate"))
+            trip_days = choose("tripDays", lambda value: count(value, r"(?:天|日)"))
+            group_size = choose("groupSize", lambda value: count(value, r"(?:名师生|位师生|名|人|位)"))
+            travel_included = choose("travelTimeIncluded", included)
+
+            preferences = list_text(upstream.get("preference")) or list_text(get_param(args, "preference"))
+            hard_constraints = list_text(upstream.get("hardConstraints"))
+            transport_mode = text(upstream.get("transportMode"))
+            additional_preferences = [*preferences, *hard_constraints]
+            if transport_mode:
+                additional_preferences.append("出行方式要求：" + transport_mode)
+
+            conditions = {
+                "departCity": choose("departCity"),
+                "travelDate": travel_date,
+                "tripDays": str(trip_days) if trip_days is not None else "",
+                "travelTimeIncluded": "包含" if travel_included is True else "不包含" if travel_included is False else "",
+                "groupSize": str(group_size) if group_size is not None else "",
+                "budget": choose("budget"),
+                "returnBy": choose("returnBy"),
+                "preference": "；".join(dict.fromkeys(additional_preferences)),
+            }
+            extras = {}
+            day = upstream_exact or exact_date(travel_date)
+            if day:
+                extras["travelDateExact"] = day
+            if travel_included is not None:
+                extras["travelTimeIncluded"] = travel_included
+            for name in ("studentStage", "companions", "tripType", "transportMode"):
+                value = text(upstream.get(name))
+                if value:
+                    extras[name] = value
+            if hard_constraints:
+                extras["hardConstraints"] = hard_constraints
+            if text(upstream.get("budget")):
+                limit = upstream.get("budgetLimit")
+                basis = text(upstream.get("budgetBasis"))
+                if type(limit) in (int, float) and 0 <= limit < float("inf"):
+                    extras["budgetLimit"] = limit
+                if basis in {"per_person", "group_total"}:
+                    extras["budgetBasis"] = basis
+
+            questions = []
+            if not conditions["departCity"]:
+                questions.append("你们从哪个城市出发？")
+            if not conditions["tripDays"]:
+                questions.append("这次计划去几天？")
+            context = {
+                "schemaVersion": "destination-intake-v1",
+                "modelConditions": conditions,
+                "handoffExtras": extras,
+            }
+            return {
+                **{name: conditions[name] for name in FIELDS},
+                "requirementsContextJson": json.dumps(context, ensure_ascii=False),
+                "bridgeStatus": "missing_conditions" if questions else "ready",
+                "bridgeQuestion": "\n".join(questions),
+            }
+        return main
+
+
+    def _role_node_2():
+        import json
+        import re
+        import unicodedata
+        from datetime import date
+
+
+        EMPTY = {"", "null", "none", "undefined", "未提供", "未提及"}
+        UNDECIDED = {"待定", "未定", "不确定", "还没定", "没想好", "尚未确定", "还没选", "尚未选定", "目的地未定"}
+        NUMBERS = {char: i for i, char in enumerate("零一二三四五六七八九")}
+        NUMBERS["两"] = 2
+
+
+        def get_param(args, name):
+            params = getattr(args, "params", args)
+            if isinstance(params, dict) and "params" in params:
+                params = params["params"]
+
+            def read(key):
+                return params.get(key) if isinstance(params, dict) else getattr(params, key, None)
+
+            value = read(name)
+            return read("@" + name) if value is None or value == "" else value
+
+
+        def parse_selection(value):
+            for _ in range(4):
+                if isinstance(value, str):
+                    try:
+                        value = json.loads(value)
+                    except (TypeError, ValueError):
+                        return {}
+                elif isinstance(value, dict):
+                    if "selectionJson" in value and "selectedDestination" not in value:
+                        value = value["selectionJson"]
+                    else:
+                        return value
+                else:
+                    return {}
+            return value if isinstance(value, dict) else {}
+
+
+        def clean_text(value):
+            if not isinstance(value, str):
+                return None
+            value = value.strip()
+            return None if value.casefold() in EMPTY else value
+
+
+        def decided_text(value):
+            value = clean_text(value)
+            return None if value and value.rstrip("。！!，,？?") in UNDECIDED else value
+
+
+        def positive_count(value):
+            if type(value) is int:
+                return value if value > 0 else None
+            text = unicodedata.normalize("NFKC", clean_text(value) or "")
+            text = re.sub(r"\s+", "", text)
+            match = re.fullmatch(r"([0-9]{1,6}|[一二两三四五六七八九十]{1,3})(?:天|人|名|名师生)?", text)
+            if not match:
+                return None
+            number = match.group(1)
+            if number.isdigit():
+                parsed = int(number)
+            elif number in NUMBERS:
+                parsed = NUMBERS[number]
+            elif re.fullmatch(r"[一二两三四五六七八九]?十[一二三四五六七八九]?", number):
+                tens, _, ones = number.partition("十")
+                parsed = 10 * NUMBERS.get(tens, 1) + NUMBERS.get(ones, 0)
+            else:
+                return None
+            return parsed if parsed > 0 else None
+
+
+        def included_value(value):
+            if type(value) is bool:
+                return value
+            text = re.sub(r"\s+", "", clean_text(value) or "").casefold().rstrip("。！!，,")
+            if text in {"false", "不包含", "不含", "不计入", "不包括", "不含往返", "不包含往返", "不包含往返交通", "往返另计"}:
+                return False
+            if text in {"true", "包含", "含", "计入", "包括", "含往返", "包含往返", "包含往返交通", "往返计入"}:
+                return True
+            return None
+
+
+        def exact_date(value):
+            text = unicodedata.normalize("NFKC", clean_text(value) or "")
+            match = re.fullmatch(r"([0-9]{4})\s*(?:年|[-/.])\s*([0-9]{1,2})\s*(?:月|[-/.])\s*([0-9]{1,2})\s*(?:日|号)?", text)
+            if not match:
+                return None
+            try:
+                return date(*(int(part) for part in match.groups())).isoformat()
+            except ValueError:
+                return None
+
+
+        def preference_text(value):
+            if isinstance(value, list):
+                parts = [clean_text(item) for item in value]
+                return "；".join(part for part in parts if part) or None
+            return clean_text(value)
+
+
+        async def main(args: Args) -> Output:
+            previous = parse_selection(get_param(args, "selectionJson"))
+            old = previous.get("conditions")
+            old = old if isinstance(old, dict) else {}
+            previous_missing = previous.get("missingFields")
+            fillable = set(item for item in previous_missing if isinstance(item, str)) if isinstance(previous_missing, list) else set()
+            raw = get_param(args, "supplementRaw")
+            if isinstance(raw, str):
+                wrapped = re.fullmatch(r"\x60{3}(?:json)?\s*(.*?)\s*\x60{3}", raw.strip(), flags=re.I | re.S)
+                if wrapped:
+                    raw = wrapped[1]
+            supplement = parse_selection(raw)
+
+            def current_value(name):
+                explicit = get_param(args, name)
+                if explicit is not None and explicit != "":
+                    return explicit
+                if name in {"selectedDestination", "tripDays", "studyDirection"} and name in fillable:
+                    return supplement.get(name)
+                return None
+
+            def merge(name, normalize=clean_text):
+                current = normalize(current_value(name))
+                return current if current is not None else normalize(old.get(name))
+
+            old_city = decided_text(previous.get("selectedDestination")) if previous.get("status") in (None, "", "selected") else None
+            city = decided_text(current_value("selectedDestination")) or old_city
+            direction = decided_text(current_value("studyDirection")) or decided_text(previous.get("studyDirection"))
+
+            current_date = clean_text(get_param(args, "travelDate"))
+            old_date = clean_text(old.get("travelDate"))
+            travel_date = current_date or old_date
+            date_exact = exact_date(travel_date)
+            if date_exact is None and (current_date is None or current_date == old_date):
+                date_exact = exact_date(old.get("travelDateExact"))
+
+            budget = merge("budget")
+            old_budget = clean_text(old.get("budget"))
+            same_budget = budget is not None and budget == old_budget
+            inherited_limit = old.get("budgetLimit") if same_budget else None
+            budget_limit = inherited_limit if type(inherited_limit) in (int, float) and 0 <= inherited_limit < float("inf") else None
+            inherited_basis = clean_text(old.get("budgetBasis")) if same_budget else None
+            raw_constraints = old.get("hardConstraints")
+            hard_constraints = []
+            if isinstance(raw_constraints, list):
+                hard_constraints = list(dict.fromkeys(item for raw in raw_constraints if (item := clean_text(raw))))
+                if budget != old_budget and old_budget in hard_constraints:
+                    hard_constraints.remove(old_budget)
+
+            conditions = {
+                "departCity": merge("departCity"),
+                "tripDays": merge("tripDays", positive_count),
+                "travelDate": travel_date,
+                "travelDateExact": date_exact,
+                "travelTimeIncluded": merge("travelTimeIncluded", included_value),
+                "groupSize": merge("groupSize", positive_count),
+                "studentStage": merge("studentStage"),
+                "budget": budget,
+                "budgetLimit": budget_limit,
+                "budgetBasis": inherited_basis if inherited_basis in {"per_person", "group_total"} else None,
+                "returnBy": merge("returnBy"),
+                "preference": merge("preference", preference_text),
+                "hardConstraints": hard_constraints,
+            }
+
+            checks = [
+                ("selectedDestination", city, "这次研学去哪个城市？"),
+                ("tripDays", conditions["tripDays"], "这次计划安排几天？"),
+                ("studyDirection", direction, "这次研学想重点学习或体验什么？"),
+            ]
+            missing = [key for key, value, _ in checks if value is None]
+            status = "need_input" if missing else "ready"
+            demand = {
+                "schemaVersion": "spot-demand-v1",
+                "selectedDestination": city,
+                "studyDirection": direction,
+                "conditions": conditions,
+                "missingFields": missing,
+            }
+
+            return {
+                "demandJson": json.dumps(demand, ensure_ascii=False),
+                "requirementStatus": status,
+                "questionText": " ".join(question for _, value, question in checks if value is None),
+            }
+        return main
+
+
+    def _execution():
+        """执行伴小行实际 Python 节点；不访问外部平台、不补造证据或用户确认。"""
+
+        from collections.abc import Mapping
+        from functools import lru_cache
+        import json
+
+        import re
+
+        from urllib.parse import urlsplit
+
+
+
+
+        CONDITION_INPUTS = (
+            "departCity", "travelDate", "tripDays", "travelTimeIncluded", "groupSize", "budget",
+            "returnBy", "preference",
+        )
+        SPOT_INTAKE_INPUTS = (
+            "selectionJson", "supplementRaw", "selectedDestination", "studyDirection", "studentStage",
+            *CONDITION_INPUTS,
+        )
+        SPOT_REVIEW_INPUTS = ("slotTargetsJson", "daySlotsJson", "catalogJson")
+        REVIEW_INPUTS = (
+            "itineraryJson", "routePlanJson", "transportPlanJson", "spotSelectionJson", "budgetReviewJson",
+            "budgetReportJson",
+        )
+
+        # A fixed registry avoids interpreting model-supplied filenames or action names.
+        STEPS = {
+            "01": {"analyze": ("01_需求分析任务流/校验并分流需求.py", ("rawRequirements", "travelTimeReply"), None)},
+            "02": {
+                "intake": ("02_目的地比选任务流/承接出行需求.py", ("requirementsJson", *CONDITION_INPUTS), None),
+                "directions": ("02_目的地比选任务流/整理方向选项.py", ("rawDirections",), None),
+                "compare": ("02_目的地比选任务流/合并比选.py", (*CONDITION_INPUTS, "studyDirection",
+                             "USER_INTERRUPTER_INPUT", "themeCandidates", "logisticsCandidates", "finalContent", "finalContent_1"), None),
+                "choose": ("02_目的地比选任务流/确认城市.py", ("comparisonJson", "USER_INTERRUPTER_INPUT", "userChoice"), None),
+                "handoff": ("02_目的地比选任务流/补全选城交接.py", ("selectionJson", "requirementsContextJson"), None),
+            },
+            "03": {
+                "intake": ("03_景点筛选任务流/整理筛选需求.py", SPOT_INTAKE_INPUTS, None),
+                "routine": ("03_景点筛选任务流/校验作息.py", ("demandJson", "routineRaw", "routinePatchRaw", "finalContent", "output"), None),
+                "slots": ("03_景点筛选任务流/生成活动时段.py", ("demandJson", "routineJson"), None),
+                "targets": ("03_景点筛选任务流/校验分时段目标.py", ("daySlotsJson", "targetsRaw", "previousTargetsJson", "finalContent", "output"), None),
+                "search": ("03_景点筛选任务流/检索与候选.py", ("demandJson", "slotTargetsJson"), "query"),
+                "evidence": ("03_景点筛选任务流/检索与候选.py", ("searchRaw", "pageRaw", "kbRaw"), "evidence"),
+                "catalog": ("03_景点筛选任务流/检索与候选.py", ("demandJson", "slotTargetsJson", "evidenceJson", "catalogRaw"), "catalog"),
+                "review": ("03_景点筛选任务流/选择与复检.py", (*SPOT_REVIEW_INPUTS, "choiceMode", "selectedRaw", "manualRaw"), "review"),
+                "revise": ("03_景点筛选任务流/选择与复检.py", (*SPOT_REVIEW_INPUTS, "previousReviewJson", "revisionRaw"), "revise"),
+                "confirm": ("03_景点筛选任务流/选择与复检.py", ("reviewJson", "decision", "demandJson", "confirmedRoutineJson"), "confirm"),
+            },
+            "04": {"compare": ("04_交通方式比选任务流/核算交通窗口.py", (
+                "spotSelectionJson", "transportEvidenceJson", "schoolNameOrAddress", "outboundDate", "inboundDate",
+                "returnDeadline",
+            ), None)},
+            "05": {"plan": ("05_路线规划任务流/整理逐日时间轴.py", (
+                "spotSelectionJson", "attractionPlanJson", "transportPlanJson", "transportOptionId", "linkEvidenceJson",
+            ), None)},
+            "06": {"budget": ("06_预算核算任务流/核算师生团体预算.py", ("itineraryJson", "routePlanJson", "quoteJson"), None)},
+            "07": {"review": ("07_可行性复核任务流/核验行程.py", (*REVIEW_INPUTS, "verificationEvidenceJson"), None)},
+            "08": {"present": ("08_行程呈现任务流/呈现研学清单.py", (*REVIEW_INPUTS, "feasibilityJson"), None)},
+        }
+
+        DEFAULT_STEP = {
+            "01": "analyze", "02": "handoff", "03": "intake", "04": "compare", "05": "plan",
+            "06": "budget", "07": "review", "08": "present",
+        }
+
+        _LINK_RE = re.compile(r"https?://[^\s<>\"'\\，。；、]+", re.IGNORECASE)
+        _EXAMPLE_HOSTS = frozenset({"example.com", "example.org", "example.net", "localhost"})
+        _TEST_MARKERS = frozenset({"synthetic", "testfixture", "syntheticevidence", "issynthetic", "istestfixture", "demo"})
+
+
+        def _looks_like_test(value, depth=0):
+            """Recognize known placeholders; authenticity still comes from the actual provider."""
+            if depth >= 12:
+                return False
+            if isinstance(value, Mapping):
+                return any(
+                    (isinstance(k, str) and re.sub(r"[^a-z]", "", k.casefold()) in _TEST_MARKERS and v is True)
+                    or _looks_like_test(v, depth + 1)
+                    for k, v in value.items()
+                )
+            if isinstance(value, (list, tuple)):
+                return any(_looks_like_test(item, depth + 1) for item in value)
+            if not isinstance(value, str):
+                return False
+            raw = value.lstrip()
+            if raw.startswith(("{", "[", '"')):
+                try:
+                    decoded = json.loads(raw)
+                except (ValueError, RecursionError):
+                    pass
+                else:
+                    return _looks_like_test(decoded, depth + 1)
+            for link in _LINK_RE.findall(value):
+                try:
+                    host = (urlsplit(link).hostname or "").rstrip(".").casefold()
+                except ValueError:
+                    continue
+                if host in _EXAMPLE_HOSTS or host.endswith((".example.com", ".example.org", ".example.net",
+                                                           ".invalid", ".localhost", ".test", ".example")):
+                    return True
+            return False
+
+
+        def _plan_object(value):
+            for _ in range(4):
+                if isinstance(value, str):
+                    try:
+                        value = json.loads(value)
+                    except (ValueError, RecursionError):
+                        return {}
+                elif isinstance(value, Mapping):
+                    if "options" in value or "transportPlanJson" not in value:
+                        return dict(value)
+                    value = value["transportPlanJson"]
+                else:
+                    return {}
+            return dict(value) if isinstance(value, Mapping) else {}
+
+
+        def _as_platform_value(value):
+            if isinstance(value, Mapping):
+                value = dict(value)
+            if isinstance(value, (dict, list, tuple)):
+                return json.dumps(value, ensure_ascii=False, allow_nan=False)
+            return value
+
+
+        @lru_cache(maxsize=24)
+        def _load(path):
+            factory = {
+                '01_需求分析任务流/校验并分流需求.py': _role_node_0,
+                '02_目的地比选任务流/承接出行需求.py': _role_node_1,
+                '03_景点筛选任务流/整理筛选需求.py': _role_node_2,
+            }.get(path)
+            if factory is None:
+                raise ValueError('这一步尚未接入此任务流。')
+            return factory()
+
+
+        async def execute(role, inputs, *, allow_test_evidence=False):
+            """Call one real repository node and return its original result keys.
+
+            For compound roles, set inputs['step'] to a documented stage. Missing evidence
+            remains missing and no model/web/plugin is emulated. Only offline regression
+            calls should set allow_test_evidence=True.
+            """
+            if type(role) is int and 1 <= role <= 8:
+                role = f"{role:02d}"
+            if not isinstance(role, str) or role not in STEPS:
+                raise ValueError("未知角色；请选择 01 至 08。")
+            if not isinstance(inputs, Mapping):
+                raise TypeError("角色输入必须是字段对象。")
+            step = inputs.get("step") or DEFAULT_STEP[role]
+            if not isinstance(step, str) or step not in STEPS[role]:
+                raise ValueError(f"角色 {role} 不支持该步骤。")
+            path, fields, action = STEPS[role][step]
+            params = {k: inputs[k] for k in fields if k in inputs and inputs[k] is not None}
+            if action is not None:
+                params["action"] = action
+            if not allow_test_evidence and _looks_like_test(params):
+                raise ValueError("收到测试样例或示例来源；正式运行请使用实际检索结果和已确认记录。")
+
+            # The existing route node allows a picked ID embedded in the traffic proposal.
+            # For the orchestrator that proposal is not a confirmation: only the explicit
+            # transportOptionId from the user's confirmed choice can select an option.
+            if role == "05" and "transportPlanJson" in params:
+                plan = _plan_object(params["transportPlanJson"])
+                if plan and "selectedOptionId" in plan:
+                    plan["selectedOptionId"] = None
+                    params["transportPlanJson"] = plan
+
+            result = await _load(path)({k: _as_platform_value(v) for k, v in params.items()})
+            if not isinstance(result, dict):
+                raise TypeError(f"角色 {role} 的步骤 {step} 没有返回结构化结果。")
+            return result
+        return execute
+
+
+    execute = _execution()
+
+
+    def _state():
+        """共享行程单的纯数据操作。写入和版本比较由总控执行，不依赖聊天记录。"""
+
+        import copy
+        import hashlib
+        import json
+        import math
+        import re
+        import uuid
+        from datetime import date
+        from decimal import Decimal
+
+
+        STATE_SCHEMA = "trip-state-v1"
+        STAGES = ("spots", "transport", "route", "budget", "review", "presentation")
+        ARTIFACTS = {
+            "spots": ("spotSelectionJson", "spot-selection-v2"),
+            "transport": ("transportPlanJson", "transport-plan-v1"),
+            "route": ("itineraryJson", "itinerary-v1"),
+            "budget": ("budgetReviewJson", "budget-review-v1"),
+            "review": ("feasibilityJson", "feasibility-v1"),
+            "presentation": ("exportDataJson", "itinerary-export-v1"),
+        }
+        CONDITION_KEYS = (
+            "departCity", "travelDate", "travelDateExact", "tripDays", "travelTimeIncluded",
+            "companions", "groupSize", "studentStage", "budget", "budgetLimit", "budgetBasis",
+            "preference", "tripType", "transportMode", "returnBy", "hardConstraints", "schoolNameOrAddress",
+        )
+        BUDGET_KEYS = {"budget", "budgetLimit", "budgetBasis"}
+        MISSING = {"", "none", "null", "undefined", "未提供", "未定", "还没定", "还未确定", "待定", "不确定", "没想好", "目的地未定", "目的地还没定"}
+        TRUE = {"true", "包含", "含", "包括", "含往返", "包含往返", "包含往返交通", "含往返交通", "往返计入", "是"}
+        FALSE = {"false", "不包含", "不含", "不包括", "不含往返", "不包含往返", "不包含往返交通", "不含往返交通", "往返另计", "否"}
+        SOURCES = {"candidate", "manual", "requirements", "confirmed_table"}
+        STATE_WRAPPERS = ("tripStateJson", "tripState", "handoffSelectionJson", "selectionJson", "requirementsJson")
+        STATE_LIMIT = 1_000_000
+
+
+        class StateError(ValueError):
+            def __init__(self, code, message):
+                self.code = code
+                super().__init__(message)
+
+
+        def _fail(code, message):
+            raise StateError(code, message)
+
+
+        def _serialize(value):
+            try:
+                result = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
+            except (TypeError, ValueError, RecursionError):
+                _fail("invalid_json", "行程状态不是可传递的 JSON 数据。")
+            if len(result) > STATE_LIMIT:
+                _fail("state_too_large", "行程数据超出当前总控节点的容量。")
+            return result
+
+
+        def _obj(raw, wrappers=(), optional=False):
+            if optional and raw in (None, ""):
+                return {}
+            for _ in range(6):
+                if isinstance(raw, str):
+                    if len(raw) > STATE_LIMIT:
+                        _fail("state_too_large", "输入超出当前总控节点的容量。")
+                    try:
+                        raw = json.loads(raw)
+                    except (ValueError, RecursionError):
+                        _fail("invalid_json", "未能读取行程 JSON，请检查表单或节点的传参。")
+                elif isinstance(raw, dict):
+                    if "schemaVersion" not in raw:
+                        key = next((key for key in wrappers if key in raw and raw[key] not in (None, "")), None)
+                        if key:
+                            raw = raw[key]
+                            continue
+                    _serialize(raw)
+                    return raw
+                else:
+                    break
+            _fail("invalid_json", "行程数据必须是一个 JSON 对象。")
+
+
+        def _text(value, key):
+            if value is None:
+                return None
+            if not isinstance(value, str):
+                _fail("invalid_field", f"{key} 必须是文本。")
+            value = value.strip()
+            if value.casefold().rstrip("。！!，,？?") in MISSING:
+                return None
+            if len(value) > 1000:
+                _fail("invalid_field", f"{key} 太长，请保留与本次行程有关的内容。")
+            return value
+
+
+        def _strings(value, key):
+            if value is None:
+                return []
+            if isinstance(value, str):
+                value = [value]
+            if not isinstance(value, list) or len(value) > 50:
+                _fail("invalid_field", f"{key} 必须是最多 50 条的文本清单。")
+            return list(dict.fromkeys(item for raw in value if (item := _text(raw, key))))
+
+
+        def _count(value, key, suffix):
+            if value in (None, ""):
+                return None
+            if isinstance(value, str):
+                match = re.fullmatch(r"([0-9]{1,7}|[一二两三四五六七八九十]{1,3})\s*(?:" + suffix + r")?", value.strip())
+                value = match.group(1) if match else None
+                digits = dict(zip("一二三四五六七八九", range(1, 10)), 两=2)
+                if value and value.isascii():
+                    value = int(value)
+                elif value in digits:
+                    value = digits[value]
+                elif value and re.fullmatch(r"[一二三四五六七八九]?十[一二三四五六七八九]?", value):
+                    tens, _, units = value.partition("十")
+                    value = digits.get(tens, 1) * 10 + digits.get(units, 0)
+            if type(value) is not int or not 1 <= value <= 9_999_999:
+                _fail("invalid_field", f"{key} 必须是大于零的整数。")
+            return value
+
+
+        def _boolean(value, key):
+            if value is None or type(value) is bool:
+                return value
+            if isinstance(value, str):
+                value = re.sub(r"\s+", "", value.casefold()).rstrip("。！？!?")
+                if value in MISSING:
+                    return None
+                if value in TRUE:
+                    return True
+                if value in FALSE:
+                    return False
+            _fail("invalid_field", f"{key} 必须明确填写包含或不包含。")
+
+
+        def _money(value):
+            if value in (None, ""):
+                return None
+            if isinstance(value, str) and re.fullmatch(r"[0-9]{1,9}(?:\.[0-9]{1,2})?", value.strip()):
+                value = float(value) if "." in value else int(value)
+            if type(value) not in (int, float) or not 0 <= value <= 999_999_999.99 or not math.isfinite(value) or Decimal(str(value)).as_tuple().exponent < -2:
+                _fail("invalid_field", "budgetLimit 必须是明确的非负金额。")
+            return value
+
+
+        def _exact(value):
+            if not value:
+                return None
+            match = re.fullmatch(r"([0-9]{4})[年/-]([0-9]{1,2})[月/-]([0-9]{1,2})[日号]?", value)
+            if not match:
+                return None
+            try:
+                return date(*(int(n) for n in match.groups())).isoformat()
+            except ValueError:
+                return None
+
+
+        def _budget_fields(raw, upper, basis):
+            parsed_limit = None
+            parsed_basis = None
+            if raw:
+                concise = re.sub(r"\s+", "", raw).rstrip("。！!，,；;")
+                prefix = re.match(r"^(人均|每人|团体(?:总预算|总额|总计)?|总预算|全团|全组|合计)", concise)
+                if prefix:
+                    parsed_basis = "per_person" if prefix.group(1) in {"人均", "每人"} else "group_total"
+                bound = re.fullmatch(r"(?:(?:人均|每人|团体(?:总预算|总额|总计)?|总预算|全团(?:总预算|总额)?|全组|合计)(?:预算)?)?(?:预算)?(?:不超过|上限(?:为)?|最多|≤)([0-9]{1,9}(?:\.[0-9]{1,2})?)元?(?:人民币)?", concise)
+                if bound:
+                    parsed_limit = _money(bound.group(1))
+                if upper is not None and parsed_limit is not None and upper != parsed_limit:
+                    _fail("conflicting_budget", "预算原话与填写的上限不一致。")
+                if basis and parsed_basis and basis != parsed_basis:
+                    _fail("conflicting_budget", "预算原话与填写的预算口径不一致。")
+                return raw, upper if upper is not None else parsed_limit, basis or parsed_basis
+            if upper is not None:
+                prefix = {"per_person": "人均", "group_total": "团体总额"}.get(basis, "预算")
+                return f"{prefix}不超过{upper}元", upper, basis
+            return None, None, None
+
+
+        def _conditions(raw):
+            if not isinstance(raw, dict):
+                _fail("invalid_conditions", "行程单的出行条件不是有效对象。")
+            out = {}
+            for key in CONDITION_KEYS:
+                value = raw.get(key)
+                if key in ("tripDays", "groupSize"):
+                    out[key] = _count(value, key, "天" if key == "tripDays" else "人|名|名师生")
+                elif key == "travelTimeIncluded":
+                    out[key] = _boolean(value, key)
+                elif key == "budgetLimit":
+                    out[key] = _money(value)
+                elif key == "hardConstraints":
+                    out[key] = _strings(value, key)
+                elif key == "preference":
+                    out[key] = "；".join(_strings(value, key)) or None
+                else:
+                    out[key] = _text(value, key)
+            exact = _exact(out["travelDateExact"])
+            from_text = _exact(out["travelDate"])
+            if out["travelDateExact"] is not None and exact is None:
+                _fail("invalid_field", "精确日期必须是有效的年月日。")
+            if exact and from_text and exact != from_text:
+                _fail("conflicting_date", "行程日期原话与填写的精确日期不一致。")
+            out["travelDateExact"] = exact or from_text
+            out["budgetBasis"] = {"人均": "per_person", "每人": "per_person", "团体总额": "group_total", "全团": "group_total"}.get(out["budgetBasis"], out["budgetBasis"])
+            if out["budgetBasis"] not in {None, "per_person", "group_total"}:
+                _fail("invalid_field", "预算口径只能是人均或团体总额。")
+            out["budget"], out["budgetLimit"], out["budgetBasis"] = _budget_fields(out["budget"], out["budgetLimit"], out["budgetBasis"])
+            return out
+
+
+        def _selection(raw):
+            # A filled form may use the flat existing fields, but its city is authoritative only after confirmation.
+            conditions = _conditions(raw.get("conditions", raw))
+            status = raw.get("status")
+            source = raw.get("selectionSource")
+            city = None
+            if status == "selected" or raw.get("confirmed") is True:
+                city = _text(raw.get("selectedDestination", raw.get("destination")), "selectedDestination")
+                if status == "selected" and not city:
+                    _fail("invalid_selection", "行程单标记为已选城市，但没有有效的城市名称。")
+            elif raw.get("destinationIntent") == "confirmed":
+                city = _text(raw.get("destination"), "selectedDestination")
+                source = "requirements"
+            if city and (not isinstance(source, str) or source not in SOURCES):
+                source = "confirmed_table"
+            return {
+                "status": "selected" if city else "pending",
+                "selectedDestination": city,
+                "selectionSource": source if city else None,
+                "studyDirection": _text(raw.get("studyDirection"), "studyDirection"),
+                "conditions": conditions,
+            }
+
+
+        def _trip_id(value):
+            if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", value):
+                _fail("invalid_trip_id", "缺少有效的行程编号。")
+            return value
+
+
+        def _city(value):
+            return (value.strip() if isinstance(value, str) else "").removesuffix("市")
+
+
+        def _digest(value):
+            return hashlib.sha256(_serialize(value).encode("utf-8")).hexdigest() if value else None
+
+
+        def _list(data, key, *, nonempty=False):
+            values = data.get(key)
+            if not isinstance(values, list) or (nonempty and not values) or any(not isinstance(value, dict) for value in values):
+                _fail("invalid_artifact", f"角色没有交回有效的 {key} 清单。")
+            return values
+
+
+        def _check_conditions(data, selection, fields):
+            conditions = data.get("conditions")
+            if not isinstance(conditions, dict):
+                _fail("invalid_artifact", "角色没有交回本次行程条件。")
+            actual = _conditions(conditions)
+            expected = selection["conditions"]
+            for key in fields:
+                if actual.get(key) != expected.get(key):
+                    _fail("artifact_mismatch", f"角色结果中的 {key} 与当前行程单不一致。")
+
+
+        def _check_artifact(stage, payload, selection, artifacts):
+            city = _city(selection["selectedDestination"])
+            if not city:
+                _fail("prerequisite_missing", "先确认城市，再记录后续角色的结果。")
+            previous = STAGES[:STAGES.index(stage)]
+            if any(key not in artifacts for key in previous):
+                _fail("prerequisite_missing", "缺少前序角色的结果。")
+            wrapper, schema = ARTIFACTS[stage]
+            data = _obj(payload, (wrapper,))
+            if data.get("schemaVersion") != schema:
+                _fail("invalid_artifact", "角色输出的格式不符合约定。")
+            status = data.get("status")
+            if stage != "spots" and not isinstance(status, str):
+                _fail("invalid_artifact", "角色没有交回有效的状态。")
+            if stage == "presentation":
+                word = data.get("wordText")
+                if data.get("title") != f"{selection['selectedDestination']}师生研学清单" or not isinstance(word, str) or not word.strip():
+                    _fail("artifact_mismatch", "整理结果不是当前城市的行程清单。")
+            elif _city(data.get("destination") if stage == "transport" else data.get("selectedDestination")) != city:
+                _fail("artifact_mismatch", "角色结果属于另一个目的地。")
+            if stage == "spots":
+                if not selection["studyDirection"] or data.get("studyDirection") != selection["studyDirection"]:
+                    _fail("artifact_mismatch", "景点结果的研学方向与当前行程不一致。")
+                routine = data.get("routine")
+                if data.get("selectionConfirmed") is not True or not isinstance(routine, dict) or routine.get("confirmed") is not True or data.get("conflicts"):
+                    _fail("prerequisite_missing", "景点和团体作息须已确认，且不能有未解决的冲突。")
+                _list(data, "selectedSpots", nonempty=True)
+                _list(data, "dayPlans", nonempty=True)
+                _check_conditions(data, selection, ("departCity", "travelDate", "travelDateExact", "tripDays", "travelTimeIncluded", "groupSize", "studentStage", "budget", "budgetLimit", "budgetBasis", "returnBy", "preference", "hardConstraints"))
+            elif stage == "transport":
+                _list(data, "options")
+                if status not in {"has_verified_windows", "needs_verification"} or data.get("spotSelection") != artifacts["spots"]:
+                    _fail("artifact_mismatch", "交通结果未使用本次已确认的景点清单。")
+                transport_conditions = data.get("conditions")
+                spot_conditions = artifacts["spots"]["conditions"]
+                if not isinstance(transport_conditions, dict) or {key: value for key, value in transport_conditions.items() if key != "returnDeadline" or key in spot_conditions} != spot_conditions or _city(data.get("origin")) != _city(selection["conditions"]["departCity"]):
+                    _fail("artifact_mismatch", "交通结果的出发地或出行条件不一致。")
+                chosen = data.get("selectedOptionId")
+                if chosen is not None and not any(option.get("optionId") == chosen and option.get("usableForRouting") is True for option in data["options"]):
+                    _fail("invalid_artifact", "已选交通方案不在可用候选中。")
+            elif stage == "route":
+                _list(data, "days", nonempty=True)
+                if status not in {"conflict", "draft_needs_verification", "draft_ready_for_review"} or data.get("conditions") != artifacts["spots"].get("conditions"):
+                    _fail("artifact_mismatch", "路线草案未使用本次已确认的行程条件。")
+                if data.get("selectedTransportOptionId") != artifacts["transport"].get("selectedOptionId"):
+                    _fail("artifact_mismatch", "路线草案使用了未经主控确认的交通方案。")
+            elif stage == "budget":
+                if status not in {"over_budget", "pending_quotes", "missing_budget_basis", "within_budget", "range_crosses_limit"}:
+                    _fail("invalid_artifact", "预算节点尚未返回有效核算结果。")
+                conditions = selection["conditions"]
+                if data.get("groupSize") != conditions["groupSize"]:
+                    _fail("artifact_mismatch", "预算核算人数与当前行程不一致。")
+                if conditions["budgetLimit"] is not None and conditions["budgetBasis"] is not None:
+                    if _money(data.get("budgetLimit")) != conditions["budgetLimit"] or data.get("budgetBasis") != conditions["budgetBasis"]:
+                        _fail("artifact_mismatch", "预算核算的上限或口径与当前行程不一致。")
+            elif stage == "review":
+                reviewed_stages = {"routeDigest": "route", "budgetDigest": "budget", "transportDigest": "transport", "spotDigest": "spots"}
+                if status not in {"conflict", "needs_verification", "reviewed"} or any(data.get(key) != _digest(artifacts[role]) for key, role in reviewed_stages.items()):
+                    _fail("artifact_mismatch", "复核结果没有使用同一版的景点、交通、路线和预算。")
+            elif stage == "presentation" and status not in {"conflict", "needs_verification", "reviewed_draft"}:
+                _fail("invalid_artifact", "行程呈现尚未生成有效草案。")
+            return copy.deepcopy(data)
+
+
+        def load_state(raw=None, *, trip_id=None):
+            """Load a prior state or turn an existing prefilled/confirmed sheet into a new trip."""
+            raw = _obj(raw, STATE_WRAPPERS, optional=True)
+            bound_id = _trip_id(trip_id) if trip_id is not None else None
+            if raw.get("schemaVersion") == STATE_SCHEMA:
+                actual_id = _trip_id(raw.get("tripId"))
+                if bound_id is not None and actual_id != bound_id:
+                    _fail("wrong_trip", "这份数据不属于当前行程。")
+                revision = raw.get("revision")
+                if type(revision) is not int or revision < 1:
+                    _fail("invalid_revision", "行程单没有有效版本。")
+                selection_raw, artifacts_raw = raw.get("selection"), raw.get("artifacts")
+                if not isinstance(selection_raw, dict) or not isinstance(artifacts_raw, dict) or set(artifacts_raw) - set(STAGES):
+                    _fail("invalid_state", "行程单结构不完整。")
+                selection = _selection(selection_raw)
+                artifacts = {}
+                for stage in STAGES:
+                    if stage in artifacts_raw:
+                        artifacts[stage] = _check_artifact(stage, artifacts_raw[stage], selection, artifacts)
+                return {"schemaVersion": STATE_SCHEMA, "tripId": actual_id, "revision": revision, "selection": selection, "artifacts": artifacts}
+            if "schemaVersion" in raw or raw and not set(raw) & ({"status", "confirmed", "conditions", "selectedDestination", "destination", "destinationIntent", "studyDirection"} | set(CONDITION_KEYS)):
+                _fail("invalid_state", "输入不是已确认选城表或共享行程单。")
+            return {"schemaVersion": STATE_SCHEMA, "tripId": bound_id or uuid.uuid4().hex, "revision": 1, "selection": _selection(raw), "artifacts": {}}
+
+
+        def _working(state, expected_revision):
+            if not isinstance(state, dict) or state.get("schemaVersion") != STATE_SCHEMA:
+                _fail("invalid_state", "请先建立共享行程单。")
+            current = load_state(state)
+            if type(expected_revision) is not int or expected_revision != current["revision"]:
+                _fail("revision_conflict", "行程单已经更新，请读取最新版本再继续。")
+            return current
+
+
+        def _invalidate(artifacts, first):
+            for key in STAGES[STAGES.index(first):]:
+                artifacts.pop(key, None)
+
+
+        def _changed_constraints(old, new, supplied):
+            """Remove only mirrored constraints when their owning confirmed field changes."""
+            obsolete = set()
+            for key in ("budget", "returnBy"):
+                if old[key] and old[key] != new[key]:
+                    obsolete.add(old[key])
+            if old["travelTimeIncluded"] is not new["travelTimeIncluded"] or old["tripDays"] != new["tripDays"]:
+                if old["tripDays"] is not None:
+                    days = {str(old["tripDays"])}
+                    numerals = {1: "一", 2: "两", 3: "三", 4: "四", 5: "五", 6: "六", 7: "七", 8: "八", 9: "九", 10: "十"}
+                    if old["tripDays"] in numerals:
+                        days.add(numerals[old["tripDays"]])
+                    if old["tripDays"] == 2:
+                        days.add("二")
+                    prefix = "包含" if old["travelTimeIncluded"] is True else "不包含" if old["travelTimeIncluded"] is False else None
+                    if prefix:
+                        obsolete.update(f"{n}天{p}{tail}" for n in days for p in (prefix, prefix.replace("包含", "含")) for tail in ("往返", "往返交通", "往返交通时间"))
+            normalized = {value.rstrip("。；;") for value in obsolete}
+            return [value for value in supplied if value.rstrip("。；;") not in normalized]
+
+
+        def _sync_budget(artifacts, conditions):
+            for key in ("spots", "transport", "route"):
+                if key in artifacts:
+                    target = artifacts[key].get("conditions", {})
+                    for field in BUDGET_KEYS | {"hardConstraints"}:
+                        target[field] = copy.deepcopy(conditions[field])
+            if "transport" in artifacts and "spots" in artifacts:
+                artifacts["transport"]["spotSelection"] = copy.deepcopy(artifacts["spots"])
+
+
+        def apply_confirmation(state, changes, *, expected_revision):
+            """Apply already confirmed fields. Upstream must ask for confirmation before calling."""
+            current = _working(state, expected_revision)
+            if not isinstance(changes, dict) or set(changes) - {"selectedDestination", "studyDirection", "conditions", "transportOptionId"}:
+                _fail("invalid_patch", "修改字段不在本次可确认的行程字段中。")
+            patch = changes.get("conditions", {})
+            if not isinstance(patch, dict) or set(patch) - set(CONDITION_KEYS):
+                _fail("invalid_patch", "存在不能写入行程单的条件字段。")
+            old = current["selection"]
+            prior = old["conditions"]
+            values = {**prior, **patch}
+            if "travelDate" in patch and patch["travelDate"] != prior["travelDate"] and "travelDateExact" not in patch:
+                values["travelDateExact"] = None
+            if "budget" in patch and patch["budget"] != prior["budget"]:
+                for key in ("budgetLimit", "budgetBasis"):
+                    if key not in patch:
+                        values[key] = None
+            if "budget" not in patch and any(key in patch and patch[key] != prior[key] for key in ("budgetLimit", "budgetBasis")):
+                values["budget"] = None
+            conditions = _conditions(values)
+            if "hardConstraints" not in patch:
+                conditions["hardConstraints"] = _changed_constraints(prior, conditions, conditions["hardConstraints"])
+            destination = _text(changes.get("selectedDestination", old["selectedDestination"]), "selectedDestination")
+            direction = _text(changes.get("studyDirection", old["studyDirection"]), "studyDirection")
+            source = old["selectionSource"] if destination == old["selectedDestination"] else "manual"
+            new = {"status": "selected" if destination else "pending", "selectedDestination": destination,
+                   "selectionSource": source if destination else None, "studyDirection": direction, "conditions": conditions}
+            artifacts = current["artifacts"]
+            fields = {key for key in CONDITION_KEYS if prior[key] != conditions[key]}
+            if destination != old["selectedDestination"] or direction != old["studyDirection"]:
+                _invalidate(artifacts, "spots")
+            elif fields:
+                direct = fields - ({"hardConstraints"} if "hardConstraints" not in patch else set())
+                if direct and direct <= BUDGET_KEYS:
+                    _invalidate(artifacts, "budget")
+                    _sync_budget(artifacts, conditions)
+                elif direct and direct <= {"transportMode", "schoolNameOrAddress"}:
+                    _invalidate(artifacts, "transport")
+                else:
+                    _invalidate(artifacts, "spots")
+            transport_changed = False
+            if "transportOptionId" in changes:
+                transport = artifacts.get("transport")
+                option_id = _text(changes["transportOptionId"], "transportOptionId")
+                if not transport or (option_id is not None and not any(row.get("optionId") == option_id and row.get("usableForRouting") is True for row in transport["options"])):
+                    _fail("invalid_transport_selection", "当前版本没有这个可用于排程的交通候选。")
+                if transport.get("selectedOptionId") != option_id:
+                    transport["selectedOptionId"] = option_id
+                    _invalidate(artifacts, "route")
+                    transport_changed = True
+            if new != old or transport_changed:
+                current["selection"] = new
+                current["revision"] += 1
+            return load_state(current)
+
+
+        def record_artifact(state, stage, payload, *, expected_revision):
+            """Store output from a configured role, not from an untrusted user or prompt."""
+            current = _working(state, expected_revision)
+            if stage not in ARTIFACTS:
+                _fail("unknown_stage", "该角色不能直接写入共享行程单。")
+            artifacts = current["artifacts"]
+            incoming = _check_artifact(stage, payload, current["selection"], artifacts)
+            if stage == "transport" and incoming.get("selectedOptionId") is not None:
+                _fail("invalid_transport_selection", "交通节点只提供候选，选中方案必须由用户确认。")
+            if artifacts.get(stage) != incoming:
+                _invalidate(artifacts, stage)
+                artifacts[stage] = incoming
+                current["revision"] += 1
+            _serialize(current)
+            return current
+        return StateError, apply_confirmation, load_state, record_artifact
+
+
+    StateError, apply_confirmation, load_state, record_artifact = _state()
+
+
+    def _dispatch():
+        """Select the next travel role and project only its workflow inputs."""
+
+        import json
+        import math
+        from datetime import date
+
+
+        ROLES = ("01", "02", "03", "04", "05", "06", "07", "08")
+        ROLE_LABELS = {
+            "01": "需求分析师", "02": "目的地比选师", "03": "景点筛选师",
+            "04": "交通方式比选师", "05": "路线规划师", "06": "预算核算师",
+            "07": "可行性复核师", "08": "行程呈现师",
+        }
+        DEFAULT_STEPS = {"01": "analyze", "02": "intake", "03": "intake", "04": "compare",
+                         "05": "plan", "06": "budget", "07": "review", "08": "present"}
+        QUESTIONS = {
+            "departCity": "你们从哪个城市出发？",
+            "travelDate": "打算什么时候出发？",
+            "tripDays": "计划安排几天？",
+            "travelTimeIncluded": "这几天包含往返交通吗？",
+            "studyDirection": "这次研学想重点学习或体验什么？",
+            "transportOptionId": "请选择本次采用的交通方案编号，或先生成待核实行程草案。",
+        }
+        CONDITIONS = (
+            "departCity", "travelDate", "travelDateExact", "tripDays",
+            "travelTimeIncluded", "groupSize", "studentStage", "companions",
+            "budget", "budgetLimit", "budgetBasis", "returnBy", "tripType",
+            "preference", "hardConstraints", "transportMode", "schoolNameOrAddress",
+        )
+        CITY_MODEL_FIELDS = (
+            "departCity", "travelDate", "tripDays", "travelTimeIncluded",
+            "groupSize", "budget", "returnBy", "preference",
+        )
+        ARTIFACTS = {
+            "03": ("spots", "spot-selection-v2", "selectedDestination"),
+            "04": ("transport", "transport-plan-v1", "destination"),
+            "05": ("route", "itinerary-v1", "selectedDestination"),
+            "06": ("budget", "budget-review-v1", "selectedDestination"),
+            "07": ("review", "feasibility-v1", "selectedDestination"),
+            "08": ("presentation", "itinerary-export-v1", None),
+        }
+        # Optional substeps take values produced by earlier workflow nodes. Ordinary
+        # orchestration enters each role once using the default intake/execute step.
+        SUBSTEPS = {
+            "02": {
+                "directions": (("rawDirections",), ()),
+                "compare": ((), (*CITY_MODEL_FIELDS, "studyDirection", "USER_INTERRUPTER_INPUT",
+                                  "themeCandidates", "logisticsCandidates", "finalContent", "finalContent_1")),
+                "choose": (("comparisonJson",), ("USER_INTERRUPTER_INPUT", "userChoice")),
+                "handoff": (("selectionJson",), ("requirementsContextJson",)),
+            },
+            "03": {
+                "routine": (("demandJson",), ("routineRaw", "routinePatchRaw", "finalContent", "output")),
+                "slots": (("demandJson", "routineJson"), ()),
+                "targets": (("daySlotsJson",), ("targetsRaw", "previousTargetsJson", "finalContent", "output")),
+                "search": (("demandJson", "slotTargetsJson"), ()),
+                "evidence": ((), ("searchRaw", "pageRaw", "kbRaw")),
+                "catalog": (("demandJson", "slotTargetsJson", "catalogRaw"), ("evidenceJson",)),
+                "review": (("slotTargetsJson", "daySlotsJson"), ("catalogJson", "choiceMode", "selectedRaw", "manualRaw")),
+                "revise": (("slotTargetsJson", "daySlotsJson", "previousReviewJson", "revisionRaw"), ("catalogJson",)),
+                "confirm": (("reviewJson", "decision", "demandJson", "confirmedRoutineJson"), ()),
+            },
+        }
+
+
+        def object_value(value, wrapper=None):
+            for _ in range(4):
+                if isinstance(value, dict):
+                    if wrapper and wrapper in value:
+                        value = value[wrapper]
+                        continue
+                    return value
+                if not isinstance(value, str) or not value.strip():
+                    break
+                try:
+                    value = json.loads(value)
+                except (TypeError, ValueError, RecursionError):
+                    break
+            return {}
+
+
+        def clean(value):
+            return value.strip() if isinstance(value, str) else ""
+
+
+        def present(value):
+            return value is not None and (not isinstance(value, str) or bool(value.strip()))
+
+
+        def number(value):
+            return type(value) in (int, float) and 0 <= value < math.inf
+
+
+        def valid_date(value):
+            value = clean(value)
+            try:
+                return bool(value and date.fromisoformat(value).isoformat() == value)
+            except ValueError:
+                return False
+
+
+        def same_city(a, b):
+            a, b = clean(a), clean(b)
+            return bool(a and b and a.removesuffix("市") == b.removesuffix("市"))
+
+
+        def encode(value):
+            return json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+
+
+        def serialized(value):
+            if isinstance(value, (dict, list)):
+                return encode(value)
+            return value
+
+
+        def stage_result(role, requested, *, status="ready", inputs=None, missing=(), message="", step="", mode="normal"):
+            missing = list(missing)
+            return {
+                "role": role,
+                "roleName": ROLE_LABELS.get(role),
+                "requestedRole": requested,
+                "status": status,
+                "step": step or DEFAULT_STEPS.get(role, ""),
+                "mode": mode,
+                "inputs": inputs or {},
+                "missing": missing,
+                "message": message or "\n".join(QUESTIONS[k] for k in missing[:2] if k in QUESTIONS),
+            }
+
+
+        def _base_conditions(selection):
+            source = object_value(selection.get("conditions"))
+            conditions = {k: source[k] for k in CONDITIONS if k in source}
+            for name in ("tripDays", "groupSize"):
+                val = conditions.get(name)
+                if isinstance(val, str) and val.strip().isdigit() and len(val.strip()) <= 6:
+                    conditions[name] = int(val)
+                elif val is not None and type(val) is not int:
+                    conditions.pop(name, None)
+            if conditions.get("travelTimeIncluded") in ("包含", "true", "含往返"):
+                conditions["travelTimeIncluded"] = True
+            elif conditions.get("travelTimeIncluded") in ("不包含", "false", "往返另计"):
+                conditions["travelTimeIncluded"] = False
+            if conditions.get("budgetLimit") is not None and not number(conditions["budgetLimit"]):
+                conditions.pop("budgetLimit", None)
+            return conditions
+
+
+        def _missing_requirements(conditions):
+            missing = []
+            if not clean(conditions.get("departCity")):
+                missing.append("departCity")
+            if not (clean(conditions.get("travelDate")) or valid_date(conditions.get("travelDateExact"))):
+                missing.append("travelDate")
+            days = conditions.get("tripDays")
+            if type(days) is not int or days <= 0:
+                missing.append("tripDays")
+            elif type(conditions.get("travelTimeIncluded")) is not bool:
+                missing.append("travelTimeIncluded")
+            return missing
+
+
+        def _artifact(artifacts, role, city):
+            name, schema, city_field = ARTIFACTS[role]
+            value = object_value(artifacts.get(name))
+            if not value or value.get("schemaVersion") != schema or value.get("status") in {
+                "missing_input", "invalid_input", "invalid_output",
+            }:
+                return {}
+            if city_field and not same_city(value.get(city_field), city):
+                return {}
+            if role == "03" and (value.get("selectionConfirmed") is not True or not value.get("dayPlans") or not value.get("selectedSpots")):
+                return {}
+            if role == "05" and not value.get("days"):
+                return {}
+            return value
+
+
+        def _copy_evidence(inputs, evidence, objects=(), texts=()):
+            for key in objects:
+                value = object_value(evidence.get(key), key)
+                if value:
+                    inputs[key] = encode(value)
+            for key in texts:
+                value = clean(evidence.get(key))
+                if value:
+                    inputs[key] = value
+
+
+        def _substep(role, requested, evidence):
+            step = clean(evidence.get("step"))
+            if not step or step == "intake":
+                return None
+            spec = SUBSTEPS.get(role, {}).get(step)
+            if not spec:
+                return stage_result(role, requested, status="needs_input", missing=("step",), message="请选择该角色可执行的步骤。")
+            required, optional = spec
+            # Do not pass integration metadata or unrelated sources to child nodes.
+            inputs = {"step": step}
+            for key in (*required, *optional):
+                value = evidence.get(key)
+                if present(value):
+                    inputs[key] = serialized(value)
+            missing = [key for key in required if key not in inputs]
+            if step == "choose" and not any(clean(inputs.get(key)) for key in ("USER_INTERRUPTER_INPUT", "userChoice")):
+                missing.append("userChoice")
+            if step == "compare" and not any(key in inputs for key in ("themeCandidates", "logisticsCandidates", "finalContent", "finalContent_1")):
+                missing.append("finalContent")
+            return stage_result(role, requested, status="needs_input" if missing else "ready", step=step,
+                                inputs=inputs, missing=missing,
+                                message="当前步骤还缺少所需的交接结果。" if missing else "")
+
+
+        def plan(state, requested=None, *, evidence=None):
+            """Return the next runnable role, exact node input names and any blocker.
+
+            The caller must keep the user-facing approval separate from model
+            proposals. Evidence is optional per execution and is never put into
+            unrelated roles' inputs.
+            """
+            state, evidence = object_value(state), object_value(evidence)
+            request = clean(requested) if requested is not None else None
+            if request == "auto":
+                request = None
+            if request is not None and request not in ROLES:
+                return stage_result(None, request, status="needs_input", missing=("requestedRole",),
+                                    message="请选择 01–08 中的角色。")
+            if state.get("schemaVersion") != "trip-state-v1":
+                return stage_result(None, request, status="needs_input", missing=("tripState",),
+                                    message="请先创建行程或载入已确认的行程单。")
+            selection = object_value(state.get("selection"))
+            conditions = _base_conditions(selection)
+            city = clean(selection.get("selectedDestination")) if selection.get("status") == "selected" else ""
+            direction = clean(selection.get("studyDirection"))
+            artifacts = object_value(state.get("artifacts"))
+            known = {role: _artifact(artifacts, role, city) for role in ARTIFACTS}
+            missing = _missing_requirements(conditions)
+            proposal = object_value(evidence.get("rawRequirements"), "requirementsJson")
+
+            if request == "01" or missing:
+                if proposal or request == "01":
+                    values = {**conditions, "destination": city or None, "studyDirection": direction or None}
+                    if city:
+                        values["destinationIntent"] = "confirmed"
+                    elif proposal.get("destinationIntent") == "undecided":
+                        values["destinationIntent"] = "undecided"
+                    # An extraction response may add details but blank cells are not edits.
+                    values.update({k: proposal[k] for k in (*CONDITIONS, "destination", "studyDirection", "destinationIntent")
+                                   if k in proposal and present(proposal[k])})
+                    inputs = {"rawRequirements": encode(values)}
+                    _copy_evidence(inputs, evidence, texts=("travelTimeReply",))
+                    return stage_result("01", request, inputs=inputs)
+                return stage_result("01", request, status="needs_input", missing=missing)
+
+            if not city or request == "02":
+                if request == "02":
+                    sub = _substep("02", request, evidence)
+                    if sub:
+                        return sub
+                requirements = {**conditions, "destination": city or None,
+                                "destinationIntent": "confirmed" if city else "undecided",
+                                "studyDirection": direction or None, "status": "ready"}
+                return stage_result("02", request, inputs={"step": "intake", "requirementsJson": encode(requirements)})
+
+            if request == "03" or not known["03"]:
+                if request == "03":
+                    sub = _substep("03", request, evidence)
+                    if sub:
+                        return sub
+                selected = {**selection, "selectedDestination": city, "conditions": conditions}
+                inputs = {"step": "intake", "selectionJson": encode(selected)}
+                if not direction:
+                    return stage_result("03", request, status="needs_input", inputs=inputs, missing=("studyDirection",))
+                return stage_result("03", request, inputs=inputs)
+
+            if request == "04" or not known["04"]:
+                inputs = {"spotSelectionJson": encode(known["03"])}
+                _copy_evidence(inputs, evidence, objects=("transportEvidenceJson",),
+                               texts=("schoolNameOrAddress", "outboundDate", "inboundDate", "returnDeadline"))
+                school = clean(conditions.get("schoolNameOrAddress"))
+                if school:
+                    inputs["schoolNameOrAddress"] = school
+                mode = "normal" if "transportEvidenceJson" in inputs else "draft"
+                return stage_result("04", request, inputs=inputs, mode=mode)
+
+            if request == "05" or not known["05"]:
+                inputs = {"spotSelectionJson": encode(known["03"]), "transportPlanJson": encode(known["04"])}
+                _copy_evidence(inputs, evidence, objects=("linkEvidenceJson",))
+                raw_options = known["04"].get("options")
+                eligible = {clean(row.get("optionId")) for row in raw_options if isinstance(row, dict)
+                            and clean(row.get("optionId")) and row.get("usableForRouting") is True
+                            and row.get("returnFeasibility") == "fits"} if isinstance(raw_options, list) else set()
+                # Only apply_confirmation may write this field to the trusted state.
+                # A raw model/router candidate ID is not a user selection.
+                choice = clean(known["04"].get("selectedOptionId"))
+                if choice and choice in eligible:
+                    inputs["transportOptionId"] = choice
+                    return stage_result("05", request, inputs=inputs)
+                if choice or (eligible and evidence.get("allowDraft") is not True):
+                    return stage_result("05", request, status="needs_input", inputs=inputs,
+                                        missing=("transportOptionId",),
+                                        message=QUESTIONS["transportOptionId"])
+                # Never let an old/unverified embedded choice bypass the gate.
+                inputs["transportPlanJson"] = encode({**known["04"], "selectedOptionId": None})
+                return stage_result("05", request, inputs=inputs, mode="draft",
+                                    message="交通时间待核实，只生成行程草案。")
+
+            if request == "06" or not known["06"]:
+                inputs = {"itineraryJson": encode(known["05"])}
+                _copy_evidence(inputs, evidence, objects=("quoteJson",))
+                return stage_result("06", request, inputs=inputs,
+                                    mode="normal" if "quoteJson" in inputs else "draft")
+
+            inputs = {
+                "spotSelectionJson": encode(known["03"]), "transportPlanJson": encode(known["04"]),
+                "itineraryJson": encode(known["05"]), "budgetReviewJson": encode(known["06"]),
+            }
+            if request == "07" or not known["07"]:
+                _copy_evidence(inputs, evidence, objects=("verificationEvidenceJson",))
+                return stage_result("07", request, inputs=inputs,
+                                    mode="normal" if "verificationEvidenceJson" in inputs else "draft")
+            if request == "08" or not known["08"]:
+                inputs["feasibilityJson"] = encode(known["07"])
+                return stage_result("08", request, inputs=inputs,
+                                    mode="normal" if known["07"].get("status") == "reviewed" else "draft")
+            return stage_result(None, request, status="complete",
+                                message="当前行程单已有呈现结果。修改条件后会重新计算受影响的部分。")
+        return plan
+
+
+    plan = _dispatch()
+
+
+    MANUAL_REQUEST = '可以先采用团队建议作息：早餐 07:30–08:30、午餐 11:30–12:30、午休 12:30–13:30、晚餐 17:30–19:00。住宿和首末日交通时段先留待核实。\n\n如果同意，请回复「采用建议作息」，再另起一行写每个要安排的时段和场馆；同一时段可以写多个，用顿号分开。没有填写的时段先留空。\n格式：\n采用建议作息\n第1天下午：你想去的场馆\n第2天上午：另一家场馆\n第2天下午：留给返程\n\n如果已有固定场次，可在馆名后写起止时间，例如「场馆名（14:00–15:00）」。'
+
+
+    """Share one authoritative trip sheet and invoke one actual specialist per step."""
+
+    import json
+    import re
+
+
+
+    PLATFORM_HAS_CONTINUATION = False
+    PLATFORM_CAN_CONFIRM_SPOTS = False
+
+
+    ARTIFACT_OUTPUTS = {
+        "03": ("spots", "spotSelectionJson"),
+        "04": ("transport", "transportPlanJson"),
+        "05": ("route", "itineraryJson"),
+        "06": ("budget", "budgetReviewJson"),
+        "07": ("review", "feasibilityJson"),
+        "08": ("presentation", "exportDataJson"),
+    }
+
+
+    def _dumps(value):
+        return json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+
+
+    def _object(value):
+        if isinstance(value, dict):
+            return value
+        if isinstance(value, str) and value.strip():
+            try:
+                result = json.loads(value)
+            except (ValueError, RecursionError):
+                try:
+                    result = json.loads(value.translate(str.maketrans({'“': '"', '”': '"'})))
+                except (ValueError, RecursionError):
+                    return {}
+            return result if isinstance(result, dict) else {}
+        return {}
+
+
+    def trip_summary(state):
+        selection = state["selection"]
+        c = selection["conditions"]
+        pair = " → ".join(s for s in (c.get("departCity"), selection.get("selectedDestination")) if s)
+        days = c.get("tripDays")
+        included = c.get("travelTimeIncluded")
+        duration = f"{days}天" if days else ""
+        if days and included is not None:
+            duration += "（含往返）" if included else "（往返另计）"
+        head = [pair, c.get("travelDateExact") or c.get("travelDate"), duration,
+                f"{c['groupSize']}人" if c.get("groupSize") else ""]
+        details = [c.get("budget"), c.get("returnBy"), selection.get("studyDirection")]
+        return "\n".join(" · ".join(x for x in row if x) for row in (head, details) if any(row))
+
+
+    async def run(raw_state=None, *, requested=None, evidence=None, confirmation=None,
+                  trip_id=None, allow_test_evidence=False):
+        state = load_state(raw_state, trip_id=trip_id)
+        if confirmation is not None:
+            if not isinstance(confirmation, dict) or confirmation.get("confirmed") is not True:
+                return {"status": "needs_confirmation", "state": state, "dispatch": {}, "result": {},
+                        "replyText": "请先确认要修改哪些出行条件。"}
+            state = apply_confirmation(state, confirmation.get("changes"),
+                                       expected_revision=confirmation.get("revision"))
+
+        dispatch = plan(state, requested, evidence=evidence)
+        role = dispatch["role"]
+        status = dispatch["status"]
+        result = {}
+        reply = dispatch["message"]
+        if status == "ready":
+            result = await execute(role, dispatch["inputs"], allow_test_evidence=allow_test_evidence)
+            if role in ARTIFACT_OUTPUTS:
+                stage, key = ARTIFACT_OUTPUTS[role]
+                artifact = result.get(key)
+                if artifact:
+                    state = record_artifact(state, stage, artifact, expected_revision=state["revision"])
+            if role == "02" and dispatch.get("step") == "choose" and result.get("selectedDestination"):
+                selected = _object(result.get("selectionJson"))
+                state = apply_confirmation(state, {"selectedDestination": result["selectedDestination"],
+                                                   "studyDirection": selected.get("studyDirection")},
+                                           expected_revision=state["revision"])
+            answer_keys = ("itineraryText", "selectionText", "checkText", "comparisonText", "transportText",
+                           "planText", "routeText", "budgetText", "reviewText", "feasibilityText", "routineText",
+                           "targetsText", "catalogText", "replyText", "questionText", "handoffNote")
+            reply = next((result[k] for k in answer_keys if isinstance(result.get(k), str) and result[k].strip()), reply)
+            if role == "03" and dispatch["step"] == "intake" and result.get("requirementStatus") == "ready":
+                reply = ("没有核实的场馆名单时，可先填写你已了解的博物馆、文化馆或研学基地。"
+                         "手填只记录想去的地点，开放和团体预约仍待核实。\n\n" + MANUAL_REQUEST)
+            if role == "02" and dispatch["step"] == "intake" and not reply:
+                direction = state["selection"].get("studyDirection")
+                reply = (f"已保留研学方向：{direction}。接下来比较候选城市；已有决定也可以直接填写城市。"
+                         if direction else "这次研学想重点探究什么？有方向后可以比较候选城市，也可以直接填写你已经选定的城市。")
+        if not reply:
+            reply = "请补齐这一步所需的行程信息。" if status == "needs_input" else "已更新这一步的行程结果。"
+        return {"status": status, "state": state, "dispatch": dispatch, "result": result, "replyText": reply}
+
+
+    def _param(args, name):
+        params = getattr(args, "params", args)
+        if isinstance(params, dict):
+            params = params.get("params", params)
+        return params.get(name) if isinstance(params, dict) else getattr(params, name, None)
+
+
+    def _labeled_sheet(raw):
+        """Accept the ordinary two-column table (or key:value lines) a teacher already has."""
+        if not isinstance(raw, str) or len(raw) > 30000:
+            return None
+        names = {"出发地": "departCity", "出发城市": "departCity", "目的地": "selectedDestination",
+                 "目的地城市": "selectedDestination", "研学方向": "studyDirection", "研学主题": "studyDirection",
+                 "日期": "travelDate", "出行日期": "travelDate", "出行时间": "travelDate", "天数": "tripDays",
+                 "出行天数": "tripDays", "人数": "groupSize", "师生人数": "groupSize", "预算": "budget",
+                 "返校截止": "returnBy", "返校要求": "returnBy", "最晚返校": "returnBy",
+                 "往返是否计入": "travelTimeIncluded", "是否包含往返": "travelTimeIncluded",
+                 "学生学段": "studentStage", "其他偏好": "preference",
+                 "学校": "schoolNameOrAddress", "校名或地址": "schoolNameOrAddress", "校门地址": "schoolNameOrAddress"}
+        # Chat may collapse pasted line breaks into spaces when forwarding its trigger.
+        labels = "|".join(map(re.escape, sorted(names, key=len, reverse=True)))
+        raw = re.sub(r"(?i)</?(?:p|div)>|<br\s*/?>", "\n", raw)
+        raw = re.sub(rf"[ \t\u00a0\u3000;；]+(?=(?:\*\*)?(?:{labels})(?:\*\*)?\s*[：:])", "\n", raw)
+        values = {}
+        for line in raw.splitlines():
+            parts = [x.strip() for x in re.split(r"[|｜\t：:]", line.strip().strip("|｜"), maxsplit=1)]
+            if len(parts) == 2:
+                name, value = parts
+                key = names.get(name.strip("* "))
+                if key and value and key not in values:
+                    values[key] = value.strip("* |｜")
+        if len(values) < 2:
+            return None
+        city = values.pop("selectedDestination", None)
+        direction = values.pop("studyDirection", None)
+        days = values.get("tripDays", "")
+        count = re.match(r"^\s*(\d+|[一二两三四五六七八九十]{1,3})(?:\s*[天日]|\s*$)", days)
+        if count:
+            values["tripDays"] = int(count[1]) if count[1].isdecimal() else count[1]
+        size = re.fullmatch(r"(?:共\s*)?(\d+)\s*(?:名|位|人)?(?:师生|学生)?", values.get("groupSize", ""))
+        if size:
+            values["groupSize"] = int(size[1])
+        included = values.get("travelTimeIncluded", "") or days
+        if re.search(r"不(?:包含|包括|计入|含)|另计", included) or included == "否":
+            values["travelTimeIncluded"] = False
+        elif re.search(r"(?:包含|包括|计入|含).*往返|往返.*(?:计入|包含)", included) or included in {"是", "包含", "含", "计入"}:
+            values["travelTimeIncluded"] = True
+        elif included == days:
+            values.pop("travelTimeIncluded", None)
+        budget = values.get("budget", "")
+        limit = re.search(r"(?:不超过|上限[为是]?|最多|≤)\s*[¥￥]?\s*(\d+(?:\.\d+)?)\s*元?", budget)
+        if limit:
+            values["budgetLimit"] = float(limit[1])
+        if "人均" in budget or "每人" in budget:
+            values["budgetBasis"] = "per_person"
+        elif "总额" in budget or "总预算" in budget:
+            values["budgetBasis"] = "group_total"
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}", values.get("travelDate", "")):
+            values["travelDateExact"] = values["travelDate"]
+        if city in {"待定", "未定", "未确认", "还没定", "还没选", "待确认"}:
+            city = None
+        return {"status": "selected" if city else "pending", "selectedDestination": city,
+                "selectionSource": "manual" if city else None, "studyDirection": direction, "conditions": values}
+
+
+    def _start_sheet(args):
+        trusted_state = _param(args, "tripStateJson")
+        if trusted_state:
+            return trusted_state
+        def import_sheet(value):
+            return load_state(load_state(value)["selection"]) if value else None
+        incoming = _param(args, "selectionJson")
+        if incoming:
+            return import_sheet(incoming)
+        files = _param(args, "fileContents")
+        if isinstance(files, list) and len(files) == 1 and (uploaded := (_object(files[0]) or _labeled_sheet(files[0]))):
+            return import_sheet(uploaded)
+        trigger = _param(args, "triggerText")
+        if isinstance(trigger, str):
+            raw = trigger.strip()
+            if raw.startswith("打开研学行程单"):
+                raw = raw[len("打开研学行程单"):].lstrip("：: \n")
+            if typed := (_object(raw) or _labeled_sheet(raw)):
+                return import_sheet(typed)
+        return None
+
+
+    def _platform_response(status, state, reply, *, role="", inputs=None, result=None, token=""):
+        return {"status": status, "nextRole": role or "", "tripStateJson": _dumps(state) if state else "",
+                "roleInputJson": _dumps(inputs or {}), "roleResultJson": _dumps(result or {}),
+                "replyText": reply, "spotPreviewToken": token}
+
+
+    async def _run_after_spots(state, evidence, spot_reply):
+        statuses = {}
+        latest = {}
+        traffic_summary = ""
+        for _ in range(5):
+            dispatch = plan(state, evidence=evidence)
+            role = dispatch["role"]
+            if dispatch["status"] == "complete":
+                break
+            if dispatch["status"] != "ready" or role not in {"04", "05", "06", "07", "08"} or role in statuses:
+                reply = dispatch.get("message") or "行程仍有需要补齐的条件。"
+                if role == "05" and traffic_summary:
+                    reply = traffic_summary + "\n\n" + reply
+                return _platform_response(dispatch["status"] if dispatch["status"] != "ready" else "needs_input",
+                                          state, spot_reply + "\n\n" + reply, role=role,
+                                          result={"completedRoles": statuses})
+            try:
+                item = await run(state, requested=role, evidence=evidence)
+            except (StateError, ValueError, TypeError) as exc:
+                return _platform_response(getattr(exc, "code", "invalid_input"), state,
+                                          spot_reply + "\n\n" + str(exc), role=role,
+                                          result={"completedRoles": statuses})
+            latest = item["result"]
+            if item["state"]["revision"] == state["revision"]:
+                return _platform_response("needs_input", state, spot_reply + "\n\n" + item["replyText"],
+                                          role=role, result={"completedRoles": statuses})
+            state = item["state"]
+            statuses[role] = latest.get("status", item["status"])
+            if role == "04":
+                traffic_summary = item["replyText"]
+            if role == "08":
+                return _platform_response("complete", state, "已确认每日景点。\n\n" + item["replyText"],
+                                          result={"completedRoles": statuses, **latest})
+        return _platform_response("complete", state, spot_reply, result={"completedRoles": statuses})
+
+
+    async def platform_main(args):
+        try:
+            raw = _start_sheet(args)
+            evidence = _object(_param(args, "evidenceJson"))
+            confirmation = _object(_param(args, "confirmationJson")) or None
+            manual = _param(args, "manualSpotsText")
+            spot_confirmation = _param(args, "spotConfirmationText")
+            if manual or spot_confirmation:
+                state = load_state(raw)
+                if not PLATFORM_HAS_CONTINUATION:
+                    return _platform_response("needs_input", state, "请在景点续办节点继续。", role="03")
+                if confirmation is not None:
+                    if confirmation.get("confirmed") is not True:
+                        return _platform_response("needs_confirmation", state, "请先确认出行条件的修改。", role="03")
+                    state = apply_confirmation(state, confirmation.get("changes"), expected_revision=confirmation.get("revision"))
+                outcome = await resume_manual(state, manual,
+                                              confirmation_text=spot_confirmation if PLATFORM_CAN_CONFIRM_SPOTS else None,
+                                              preview_token=_param(args, "previewToken"))
+                if outcome["status"] != "confirmed":
+                    return _platform_response(outcome["status"], state, outcome["replyText"],
+                                              role="03", token=outcome["previewToken"])
+                state = record_artifact(state, "spots", outcome["spotSelectionJson"], expected_revision=state["revision"])
+                return await _run_after_spots(state, evidence, outcome["replyText"])
+
+            info = await run(raw, requested=_param(args, "requestedRole"), evidence=evidence, confirmation=confirmation)
+            state, dispatch = info["state"], info["dispatch"]
+            summary = trip_summary(state)
+            reply = info["replyText"]
+            if not raw:
+                reply = "请上传已有的研学行程单，或告诉我这次的出发地、天数、往返是否计入和人数。"
+            if summary and dispatch.get("role") == "03" and dispatch.get("step") == "intake":
+                reply = f"已读取这次研学的行程单：\n{summary}\n\n{reply}"
+            return _platform_response(info["status"], state, reply, role=dispatch.get("role"),
+                                      inputs=dispatch.get("inputs"), result=info["result"])
+        except (StateError, ValueError, TypeError) as exc:
+            return _platform_response(getattr(exc, "code", "invalid_input"), None, str(exc))
+
+    return await platform_main(args)

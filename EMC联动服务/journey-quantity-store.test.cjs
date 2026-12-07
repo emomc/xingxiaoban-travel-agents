@@ -1,0 +1,30 @@
+'use strict';
+const {test}=require('node:test'),assert=require('node:assert/strict');
+const {Store}=require('./core.cjs');
+const BASE='2026年11月20日从呼和浩特出发，研学3天包含往返，20名师生，方向注重实践，先出草案。第一站包头1天2026年11月20日，第二站鄂尔多斯1天2026年11月21日，最后回北京。第2段2026年11月21日出发，第3段2026年11月22日出发。';
+const COSTS='第1站住宿选同名酒店，房间数10间，住1晚。第2站住宿选同名酒店，房间数5间，住1晚。';
+function fixture(t){const store=new Store(':memory:','journey-quantity-store-synthetic-0000000000000'),identity={tenantId:'353067',actorId:'per-stop-quantities',conversationId:'no-network'},scope=store.scope(identity);t.after(()=>store.db.close());let n=0,p;return {store,scope,get packet(){return p;},state:()=>store.snapshot(scope).state,input:()=>JSON.parse(store.db.prepare('SELECT input FROM tasks WHERE task_id=?').get(p.taskId).input),send(message){p=store.begin(identity,message,'station-cost-'+(++n),p?{entryMode:'continue',tripId:p.tripId}:{});return p;},record(data){p=store.record(scope,p.taskId,{role:p.roleId,status:'draft',data});return p;},count:role=>store.db.prepare('SELECT COUNT(*) n FROM tasks WHERE role=?').get(role).n};}
+function drive(f,quoteRow={name:'同名酒店',category:'住宿',amount:200,basis:'room_night',quote:'同名酒店 每间每晚200元'}){const seen=[];for(let i=0;i<40&&!f.packet.done;i++){const p=f.packet,input=f.input(),jt=input.journeyTask;seen.push([p.roleId,jt?.stopId||jt?.legId]);let data={};if(p.roleId==='03')data={candidates:[]};if(p.roleId==='04')data={options:[],missing:['合成无交通来源']};if(p.roleId==='05')data={days:input.routeRequest.expectedDays.map(d=>({day:d.day,date:d.date,events:[],note:'明确活动留白'}))};if(p.roleId==='06'){const {quote,...row}=quoteRow,rid=f.store.resourceReceipt(f.store.resourceContext(p.taskId),'合成本城报价',{ok:true,markdown:'## '+row.name+'\n城市：'+jt.target.city+'市\n'+quote,links:[]});data={items:[{...row,source:{receiptId:rid,quote}}],missing:['其他费用待核实']};}f.record(data);}return seen;}
+
+test('同轮多站酒店数量进入真实Store及各06输入，同名报价全程各计一次',t=>{
+ const f=fixture(t);f.send(BASE+COSTS);assert.equal(f.packet.status,'task_ready',f.packet.replyText);const seen=drive(f),s=f.state();assert.equal(f.packet.status,'draft',f.packet.replyText);assert.equal(s.requirements.groupSize,20);assert.equal(s.requirements.travelDateExact,'2026-11-20');const[a,b]=s.journeyStops;
+ assert.equal(s.journeyExecution.stops[a.id].costQuantities.lodging.roomCount.value,10);assert.equal(s.journeyExecution.stops[b.id].costQuantities.lodging.roomCount.value,5);assert.equal(s.costQuantities?.lodging?.roomCount,undefined);assert.equal(seen.filter(x=>x[0]==='06').length,2);
+ const rows=s.artifacts['06'].result.data.items.filter(x=>x.name==='同名酒店');assert.equal(rows.length,2);assert.ok(rows.every(x=>x.includedInPlan&&!x.referenceOnly));assert.deepEqual(rows.map(x=>[x.stopId,x.confirmedQuantity.roomCount,x.confirmedQuantity.nightCount]),[[a.id,10,1],[b.id,5,1]]);assert.equal(s.artifacts['06'].result.data.summary.knownReferenceTotal,150);
+ const inputs=f.store.db.prepare("SELECT input FROM tasks WHERE role='06' ORDER BY ordinal").all().map(x=>JSON.parse(x.input));assert.deepEqual(inputs.map(x=>x.costQuantities.lodging.roomCount.value),[10,5]);assert.deepEqual(inputs.map(x=>x.costSelections.lodging.stopId),[a.id,b.id]);
+});
+
+test('只改一站房数只重算本站06，全程聚合不重复累加旧报价或影响另一站选择',t=>{
+ const f=fixture(t);f.send(BASE+COSTS);drive(f);const old=f.state(),[a,b]=old.journeyStops,other=JSON.parse(JSON.stringify(old.journeyExecution.stops[b.id])),old03=f.count('03'),old04=f.count('04'),old05=f.count('05'),old06=f.count('06');f.send('第1站房间数改为8间，其他不变');const seen=drive(f),s=f.state();assert.equal(f.packet.status,'draft',f.packet.replyText);assert.deepEqual(seen.filter(x=>x[0]==='06').map(x=>x[1]),[a.id]);assert.equal(f.count('06'),old06+1);assert.equal(f.count('03'),old03);assert.equal(f.count('04'),old04);assert.equal(f.count('05'),old05);assert.deepEqual(s.journeyExecution.stops[b.id],other);assert.equal(s.artifacts['06'].result.data.summary.knownReferenceTotal,130);assert.equal(s.artifacts['06'].result.data.items.filter(x=>x.name==='同名酒店').length,2);
+});
+
+test('没有站点归属的全程房数不按两城复制，明确归属后只进入选定站',t=>{
+ const f=fixture(t);f.send(BASE);drive(f);f.send('住宿房间数10间，住1晚');let s=f.state();assert.equal(f.packet.status,'needs_input');assert.ok(s.pendingJourneyQuantities.length);assert.ok(s.journeyStops.every(stop=>!s.journeyExecution.stops[stop.id].costQuantities?.lodging?.roomCount));f.send('第1站房间数10间，住1晚，住宿选同名酒店');drive(f);s=f.state();const[a,b]=s.journeyStops;assert.equal(s.journeyExecution.stops[a.id].costQuantities.lodging.roomCount.value,10);assert.equal(s.journeyExecution.stops[b.id].costQuantities?.lodging?.roomCount,undefined);assert.ok(s.artifacts['06'].result.data.items.filter(x=>x.stopId===b.id&&x.name==='同名酒店').every(x=>x.referenceOnly));
+});
+
+test('逐站桌餐在真实06归一后只乘本站桌餐总数，不再乘全程天数或另一站餐次',t=>{
+ const f=fixture(t);f.send(BASE+'第1站餐饮选合成餐厅，每餐2桌，全程3餐。第2站餐饮选合成餐厅，每餐1桌，全程2餐。');assert.equal(f.packet.status,'task_ready',f.packet.replyText);drive(f,{name:'合成餐厅',category:'餐饮',amount:600,basis:'per_table_meal',quote:'合成餐厅 每桌每餐600元'});const s=f.state(),rows=s.artifacts['06'].result.data.items.filter(x=>x.name==='合成餐厅');assert.equal(f.packet.status,'draft',f.packet.replyText);assert.equal(rows.length,2);assert.ok(rows.every(x=>x.includedInPlan&&!x.referenceOnly));assert.deepEqual(rows.map(x=>x.confirmedQuantity),[{tableMealCount:6},{tableMealCount:2}]);assert.equal(s.artifacts['06'].result.data.summary.knownReferenceTotal,240);
+});
+
+test('更换本站酒店的数量追问会进入真实awaiting，其余站数据保留',t=>{
+ const f=fixture(t);f.send(BASE+COSTS);drive(f);const old=f.state(),[a,b]=old.journeyStops,other=JSON.parse(JSON.stringify(old.journeyExecution.stops[b.id]));f.send('第1站住宿改为新合成酒店');const s=f.state();assert.equal(f.packet.status,'needs_input');assert.equal(s.awaiting.kind,'cost_quantities');assert.ok(s.awaiting.questionSpecs.every(q=>q.stopId===a.id));assert.ok(s.awaiting.questionSpecs.some(q=>/新合成酒店/.test(q.question)));assert.deepEqual(s.journeyExecution.stops[b.id],other);assert.equal(s.journeyExecution.stops[a.id].costQuantities.lodging.roomCount.status,'needs_reconfirmation');
+});

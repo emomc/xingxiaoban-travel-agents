@@ -1,0 +1,1 @@
+{"itineraryJson":{"selectedDestination":"包头","conditions":{"groupSize":"20","budgetLimit":500,"budgetBasis":"per_person"},"days":[{"dayIndex":1,"localDate":"2026-11-14","timeline":[{"slotId":"D01-AM","period":"MORNING","activities":[{"spotId":"A1","name":"合成测试场馆","start":"09:30","end":"10:30"}]}]}]}}

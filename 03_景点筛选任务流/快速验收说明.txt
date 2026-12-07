@@ -1,0 +1,9 @@
+快速接线：开始 → 问答「粘贴景点筛选测试 JSON」 → 代码「景点快速验收」 → 展示 spotText。
+代码粘贴《快速验收_单节点.py》。唯一输入 handoffJson（String），绑定问答实际输出。
+代码输出：status、spotText、daySlotsJson、spotSelectionJson，均为 String。
+
+《快速验收_样例.json》包含两座虚构场馆；应输出 ready、两天的活动时段和两项已选景点。
+将手填场馆时间改为 11:25–12:00，应输出 conflict，提示午餐冲突，spotSelectionJson 为空。
+去掉 targets 会提示按天填写数量；去掉 selectionConfirmed 不产生下游交接。
+
+该节点只用于以合成 JSON 验证实际 03 校验代码和交接格式。它不运行搜索插件，也不显示选项组件；平台正式交互继续按《恢复配置.txt》和《后半段节点配置.md》接线。

@@ -1,0 +1,185 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "version": "0.18.22",
+    "title": "EMC旅行资源只读查询"
+  },
+  "servers": [
+    {
+      "url": "https://www.emomc.cn"
+    }
+  ],
+  "paths": {
+    "/api/agents/travel": {
+      "post": {
+        "summary": "真实旅行资源只读查询",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "真实上游回包，保留markdown和links"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "query": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200,
+                    "description": "非空的明确只读资源查询，不能超过200字。"
+                  },
+                  "city": {
+                    "type": "string",
+                    "maxLength": 40,
+                    "default": ""
+                  },
+                  "taskContext": {
+                    "type": "string",
+                    "maxLength": 1500,
+                    "description": "可选，平台当前任务包绑定的资源授权；不是访客文本。"
+                  },
+                  "params": {
+                    "type": "object",
+                    "properties": {
+                      "query": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 200,
+                        "description": "非空的明确只读资源查询，不能超过200字。"
+                      },
+                      "city": {
+                        "type": "string",
+                        "maxLength": 40,
+                        "default": ""
+                      },
+                      "taskContext": {
+                        "type": "string",
+                        "maxLength": 1500,
+                        "description": "可选，平台当前任务包绑定的资源授权；不是访客文本。"
+                      }
+                    },
+                    "required": [
+                      "query"
+                    ]
+                  },
+                  "input": {
+                    "type": "object",
+                    "properties": {
+                      "query": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 200,
+                        "description": "非空的明确只读资源查询，不能超过200字。"
+                      },
+                      "city": {
+                        "type": "string",
+                        "maxLength": 40,
+                        "default": ""
+                      },
+                      "taskContext": {
+                        "type": "string",
+                        "maxLength": 1500,
+                        "description": "可选，平台当前任务包绑定的资源授权；不是访客文本。"
+                      }
+                    },
+                    "required": [
+                      "query"
+                    ]
+                  },
+                  "payload": {
+                    "type": "string",
+                    "description": "可选JSON文本包装，内容仍需query。"
+                  }
+                },
+                "anyOf": [
+                  {
+                    "required": [
+                      "query"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "params"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "input"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "payload"
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "summary": "与POST相同的真实旅行只读查询",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "query",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200,
+              "description": "非空的明确只读资源查询，不能超过200字。"
+            }
+          },
+          {
+            "name": "city",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 40,
+              "default": ""
+            }
+          },
+          {
+            "name": "taskContext",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 1500,
+              "description": "可选，平台当前任务包绑定的资源授权；不是访客文本。"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "真实上游回包，保留markdown和links"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer"
+      }
+    }
+  }
+}

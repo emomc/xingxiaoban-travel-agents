@@ -1,0 +1,26 @@
+[Unit]
+Description=EMC multi-agent task exchange and conversation state
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=emcagents
+Group=emcagents
+WorkingDirectory=/opt/emc-agents/current
+EnvironmentFile=/etc/emc-agents.env
+ExecStart=/usr/local/node/bin/node /opt/emc-agents/current/server.cjs
+Restart=on-failure
+RestartSec=3
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/emc-agents
+MemoryMax=512M
+LimitNOFILE=2048
+TimeoutStopSec=15
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,44 @@
+'use strict';
+// Actual HTTP request handler and SQLite Store; only the MCP SDK transport is
+// stubbed. No platform, model, provider, production DB or network is called.
+const {test}=require('node:test'),assert=require('node:assert/strict'),vm=require('node:vm'),fs=require('node:fs'),path=require('node:path'),{createRequire}=require('node:module');
+const localRequire=createRequire(path.join(__dirname,'server.cjs')),core=require('./core.cjs');
+const SECRET='SYNTHETIC_KEEP_ALIVE_SERVICE_SECRET_000000000',identity={tenantId:'353067',actorId:'synthetic-heartbeat-actor',conversationId:'synthetic-heartbeat-conversation'},MESSAGE='行程条件仍在保留。你可以继续回答上一条问题，或补充、修改条件。';
+const EXPORT_FIELDS=['exportFormat','exportToFormat','exportWordContent','exportCsvContent','exportTitle'];
+function fixture(t,{seed=true}={}){
+ let handler,store,providerCalls=0,modelBegins=0;const logs=[],z={},shape=()=>new Proxy({},{get:()=>()=>shape()});for(const k of ['string','number','enum','boolean'])z[k]=()=>shape();
+ class MemoryStore extends core.Store{constructor(unused,secret){super(':memory:',secret);store=this;}begin(...args){modelBegins++;return super.begin(...args);}}
+ const sdk={McpServer:class{registerTool(){}},createMcpHandler:factory=>{factory();return {fetch:async()=>new Response('{}')};}};
+ const context=vm.createContext({Buffer,URL,URLSearchParams,Headers,Request,Response,AbortSignal,setTimeout,clearTimeout,console:{log:x=>logs.push(JSON.parse(x)),error(){}},fetch:async()=>{providerCalls++;throw Error('No network permitted in heartbeat tests');},process:{env:{PORT:'33224',MCP_ACCESS_TOKEN:SECRET,BRIDGE_KEY:'',EMC_UNIT_ID:'353067',EMC_AGENTS_DATA:'unused-memory'},on(){}},require:name=>{
+  if(name==='node:http')return {createServer:fn=>{handler=fn;return {listen(){},close(){}};}};
+  if(name==='node:fs')return {...fs,mkdirSync(){}};
+  if(name==='node:module')return {createRequire:()=>id=>id==='@modelcontextprotocol/server'?sdk:{z}};
+  if(name==='./core.cjs')return {...core,Store:MemoryStore};return localRequire(name);
+ }});vm.runInContext(fs.readFileSync(path.join(__dirname,'server.cjs'),'utf8'),context,{filename:'server.cjs'});t.after(()=>store.db.close());
+ let opened,scope;if(seed){opened=store.open(identity);scope=opened.scope;const row=store.load(scope);row.state.requirements={departCity:'呼和浩特',destination:'包头',travelDateExact:'2026-11-20',travelDate:'2026年11月20日',tripDays:1,travelTimeIncluded:true,groupSize:20,studyDirection:'实践研学',planningMode:'draft'};row.state.confirmedDestination=true;row.state.awaiting={kind:'daily_review',questions:['原问题'],questionSpecs:[]};row.state.lastReply='PRIVATE_OLD_REPLY_SHOULD_NOT_REPEAT https://example.invalid/old-link';row.state.run={id:'existing-keepalive-run',requestId:'original-user-turn',message:'PRIVATE_OLD_USER_MESSAGE',cursor:3};row.state.artifacts={'05':{stale:false,result:{data:{days:[{day:1,date:'2026-11-20',events:[{name:'合成实践活动',kind:'activity',start:null,end:null}]}]}}}};store.save(scope,row.state,row.revision);store.append(scope,'assistant',row.state.lastReply,'seed-reply');}
+ let counter=0;return {store,scope,tripId:opened?.snapshot.tripId,token:opened?.scopeToken,logs,get providerCalls(){return providerCalls;},get modelBegins(){return modelBegins;},changes:()=>store.db.prepare('SELECT total_changes() n').get().n,async call(extra={},options={}){
+  const body={op:'keep_alive',...identity,tripId:opened?.snapshot.tripId,requestId:'heartbeat-'+(++counter),nativeExportEnabled:true,...extra},wire=options.direct?body:{payload:JSON.stringify(body)},bytes=Buffer.from(JSON.stringify(wire)),req={url:'/api/agents/run',method:'POST',headers:{host:'127.0.0.1:33224','content-type':'application/json',...(options.authorized===false?{}:{authorization:'Bearer '+SECRET})},async *[Symbol.asyncIterator](){yield bytes;}};let status=0,text='';const res={setHeader(){},writeHead:s=>{status=s;},end:s=>{text+=s||'';},write:s=>{text+=s;}};await handler(req,res);const raw=JSON.parse(text);return {status,raw,packet:raw.packetJson?JSON.parse(raw.packetJson):null};
+ }};
+}
+function clears(packet){assert.equal(packet.exportKind,'none');for(const field of EXPORT_FIELDS)assert.equal(packet[field],'',field);assert.equal(packet.tripStateJson,undefined);assert.deepEqual(packet.links,[]);}
+test('私有keep_alive只读当前scope/trip，固定短文保留awaiting/revision/history/run且不触发任何模型资源',async t=>{
+ const f=fixture(t),snapshot=f.store.snapshot(f.scope),history=f.store.history(f.scope),changes=f.changes();for(let i=0;i<3;i++){const out=await f.call({userMessage:'不要当作用户消息写入',exportKind:'excel',exportCsvContent:'PRIVATE_FAKE_EXPORT'});assert.equal(out.status,200);assert.deepEqual(Object.keys(out.raw),['packetJson']);assert.equal(out.packet.ok,true);assert.equal(out.packet.done,true);assert.equal(out.packet.finished,false);assert.equal(out.packet.status,'needs_input');assert.equal(out.packet.awaitingUser,true);assert.equal(out.packet.tripId,f.tripId);assert.equal(out.packet.replyText,MESSAGE);clears(out.packet);for(const value of ['PRIVATE_OLD_REPLY','old-link','PRIVATE_OLD_USER_MESSAGE','PRIVATE_FAKE_EXPORT','不要当作用户消息'])assert.ok(!JSON.stringify(out.packet).includes(value));}
+ assert.deepEqual(f.store.snapshot(f.scope),snapshot);assert.deepEqual(f.store.history(f.scope),history);assert.equal(f.changes(),changes);assert.equal(f.modelBegins,0);assert.equal(f.providerCalls,0);assert.equal(f.store.db.prepare('SELECT count(*) n FROM tasks').get().n,0);
+});
+test('刚导出Excel后keep_alive显式清空导出，不会粘滞重发附件或修改行程',async t=>{
+ const f=fixture(t),out=await f.call({op:'begin',entryMode:'continue',userMessage:'导出Excel'});assert.equal(out.packet.exportKind,'excel');assert.ok(out.packet.exportCsvContent);const before=f.store.snapshot(f.scope),changes=f.changes(),held=await f.call();clears(held.packet);assert.equal(held.packet.replyText,MESSAGE);assert.deepEqual(f.store.snapshot(f.scope),before);assert.equal(f.changes(),changes);assert.equal(f.modelBegins,0);assert.equal(f.providerCalls,0);
+});
+test('missing/stale/跨用户/跨会话绑定拒绝且不创建任何session，不读取其他scope',async t=>{
+ const f=fixture(t),before=f.store.snapshot(f.scope),changes=f.changes();for(const body of [{tripId:undefined},{tripId:null},{tripId:''},{tripId:'old-trip'},{tripId:123},{actorId:'another-actor'},{conversationId:'another-conversation'}]){const out=await f.call(body);assert.equal(out.status,409);assert.equal(out.raw.code,'STALE_TRIP');assert.equal(out.packet,null);for(const value of [f.tripId,f.token,'PRIVATE_OLD_REPLY','PRIVATE_OLD_USER_MESSAGE'])assert.ok(!JSON.stringify(out.raw).includes(value));}assert.equal(f.store.db.prepare('SELECT count(*) n FROM sessions').get().n,1);assert.deepEqual(f.store.snapshot(f.scope),before);assert.equal(f.changes(),changes);assert.equal(f.providerCalls,0);assert.equal(f.modelBegins,0);
+ const fresh=fixture(t,{seed:false}),emptyChanges=fresh.changes(),out=await fresh.call({tripId:'uncreated-trip'});assert.equal(out.status,409);assert.equal(fresh.store.db.prepare('SELECT count(*) n FROM sessions').get().n,0);assert.equal(fresh.changes(),emptyChanges);
+});
+test('同scope新行程存在时旧trip仍被拒绝，不凭历史搜索或最新状态自动重绑',async t=>{
+ const f=fixture(t),row=f.store.load(f.scope);row.trip_id='NEW_TRIP';f.store.db.prepare('UPDATE sessions SET trip_id=? WHERE scope=?').run(row.trip_id,f.scope);const changes=f.changes(),before=f.store.snapshot(f.scope),out=await f.call();assert.equal(out.status,409);assert.deepEqual(f.store.snapshot(f.scope),before);assert.equal(f.changes(),changes);
+});
+test('closed生命周期只读返回finished true，不被心跳复活或清空原状态',async t=>{
+ const f=fixture(t),row=f.store.load(f.scope);row.state.lifecycle='closed';row.state.closedAt=12345;f.store.save(f.scope,row.state,row.revision);const before=f.store.snapshot(f.scope),changes=f.changes(),out=await f.call();assert.equal(out.status,200);assert.equal(out.packet.status,'closed');assert.equal(out.packet.done,true);assert.equal(out.packet.finished,true);assert.equal(out.packet.awaitingUser,false);assert.match(out.packet.replyText,/已结束/);clears(out.packet);assert.deepEqual(f.store.snapshot(f.scope),before);assert.equal(f.changes(),changes);assert.equal(f.modelBegins,0);assert.equal(f.providerCalls,0);
+});
+test('keep_alive限已有授权payload私有桥；不扩普通JSON/MCP/OpenAPI，未授权401，错单位403',async t=>{
+ const f=fixture(t),before=f.store.snapshot(f.scope),changes=f.changes();assert.equal((await f.call({scopeToken:f.token},{direct:true})).status,400);assert.equal((await f.call({},{authorized:false})).status,401);assert.equal((await f.call({tenantId:'another-tenant'})).status,403);assert.deepEqual(f.store.snapshot(f.scope),before);assert.equal(f.changes(),changes);assert.equal(f.providerCalls,0);assert.equal(f.modelBegins,0);
+ const source=fs.readFileSync(path.join(__dirname,'server.cjs'),'utf8');assert.ok(!source.includes("server.registerTool('emc_trip_keep_alive'"));assert.ok(!source.includes("op.enum.push('keep_alive'"));
+});
